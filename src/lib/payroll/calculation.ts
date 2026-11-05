@@ -1,3 +1,5 @@
+import { calculateStatutoryContributions, DEFAULT_EMPLOYEE_STATUTORY_SETTINGS, DEFAULT_STATUTORY_SETTINGS } from "./statutory";
+
 export type PayrollCalculationInput = {
   grossSalary: number;
   basicPay?: number;
@@ -39,15 +41,16 @@ export function calculateProvidentFund(
   effectiveDate?: string,
 ) {
   const wageCeiling = pfWageCeilingForDate(effectiveDate);
-  const epfSalary = money(Math.min(safe(basicPay), wageCeiling));
-  const employeePf = money(Math.round(epfSalary * 0.12));
-  const employerEps = money(
-    Math.min(
-      Math.round(epfSalary * 0.0833),
-      Math.round(wageCeiling * 0.0833),
-    ),
-  );
-  const employerPf = money(employeePf - employerEps);
+  const statutory = calculateStatutoryContributions({
+    eligiblePfSalary: safe(basicPay),
+    companyStatutorySettings: { ...DEFAULT_STATUTORY_SETTINGS, epf_wage_ceiling: wageCeiling, eps_calculation_mode: "filing_specific", filing_override_reason: "Legacy salary-structure estimate" },
+    employeeStatutorySettings: { ...DEFAULT_EMPLOYEE_STATUTORY_SETTINGS, eps_membership_status: "eligible", pension_higher_wages: "not_applicable", eps_wage_treatment: "filing_specific", override_reason: "Legacy salary-structure estimate" },
+    payrollPeriod: effectiveDate || "1970-01-01",
+  });
+  const epfSalary = statutory.epfWages;
+  const employeePf = statutory.employeePfContribution;
+  const employerEps = statutory.employerEpsContribution;
+  const employerPf = statutory.employerPfContribution;
 
   return { wageCeiling, epfSalary, employeePf, employerPf, employerEps };
 }
@@ -61,11 +64,10 @@ export function calculatePayroll(input: PayrollCalculationInput) {
   const pfWageCeiling = safe(
     input.pfWageCeiling ?? LEGACY_PF_WAGE_CEILING,
   );
-  const epfSalary = money(input.epfSalary == null ? Math.min(basicPay, pfWageCeiling) : input.epfSalary);
-  const employeePf = money(input.employeePf == null ? Math.round(epfSalary * 0.12) : input.employeePf);
-
-  const employerEps = money(input.employerEps == null ? Math.min(Math.round(epfSalary * 0.0833), Math.round(pfWageCeiling * 0.0833)) : input.employerEps);
-
+  const statutory = calculateStatutoryContributions({ eligiblePfSalary: basicPay, companyStatutorySettings: { ...DEFAULT_STATUTORY_SETTINGS, epf_wage_ceiling: pfWageCeiling, eps_calculation_mode: "filing_specific", filing_override_reason: "Payroll calculation compatibility" }, employeeStatutorySettings: { ...DEFAULT_EMPLOYEE_STATUTORY_SETTINGS, eps_membership_status: "eligible", pension_higher_wages: "not_applicable", eps_wage_treatment: "filing_specific", override_reason: "Payroll calculation compatibility" }, payrollPeriod: "1970-01-01" });
+  const epfSalary = money(input.epfSalary == null ? statutory.epfWages : input.epfSalary);
+  const employeePf = money(input.employeePf == null ? statutory.employeePfContribution : input.employeePf);
+  const employerEps = money(input.employerEps == null ? statutory.employerEpsContribution : input.employerEps);
   const employerPf = money(input.employerPf == null ? employeePf - employerEps : input.employerPf);
   const employerTotalContribution = money(employerPf + employerEps);
   const bonus = money(safe(input.bonus));

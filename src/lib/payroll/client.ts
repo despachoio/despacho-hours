@@ -70,6 +70,10 @@ export async function downloadBankTransfer(runId: string) {
   await downloadResponse(`/api/payroll/bank-transfer/${encodeURIComponent(runId)}`, "OBSalaryFile.txt");
 }
 
+export async function downloadPayrollEcr(runId: string) {
+  await downloadResponse(`/api/payroll/ecr/${encodeURIComponent(runId)}`, "EPFO_ECR.txt");
+}
+
 export async function processPayslipDistribution(entryId: string, action: "process" | "resend" | "regenerate" = "process") {
   return payrollRequest(`/api/payroll/distribution`, { method: "POST", body: JSON.stringify({ entryId, action }) });
 }

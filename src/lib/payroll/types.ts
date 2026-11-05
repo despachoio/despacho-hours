@@ -43,6 +43,11 @@ export type PayrollEntry = {
   employer_pf: number;
   employer_eps: number;
   employer_total_contribution: number;
+  eps_wages: number;
+  edli_wages: number;
+  employer_edli: number;
+  ncp_days: number;
+  statutory_snapshot: StatutorySnapshot | Record<string, never>;
   professional_tax: number;
   lop_days: number;
   lop_recommended: number;
@@ -58,6 +63,14 @@ export type PayrollEntry = {
   manual_notes: string | null;
   recurring_adjustment_snapshot: RecurringAdjustmentSnapshot[];
   manual_override_fields: string[];
+};
+
+export type StatutorySnapshot = {
+  companySettings: import("./statutory").CompanyStatutorySettings;
+  employeeSettings: import("./statutory").EmployeeStatutorySettings;
+  result: import("./statutory").StatutoryContributionResult;
+  payrollPeriod: string;
+  resolvedAt: string;
 };
 
 export type RecurringAdjustmentType = "earning" | "deduction";

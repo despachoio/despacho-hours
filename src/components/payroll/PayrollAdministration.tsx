@@ -2,7 +2,7 @@
 
 import { useMemo, useRef, useState } from "react";
 import KairoButton from "@/components/ui/KairoButton";
-import { downloadBankTransfer, downloadGratuityRegister, downloadPayrollSummary, downloadPayrollYtd, downloadPayslip, processPayslipDistribution, uploadForm16 } from "@/lib/payroll/client";
+import { downloadBankTransfer, downloadGratuityRegister, downloadPayrollEcr, downloadPayrollSummary, downloadPayrollYtd, downloadPayslip, processPayslipDistribution, uploadForm16 } from "@/lib/payroll/client";
 import { currentFinancialYear, financialYearFromValue, financialYearOptions } from "@/lib/payroll/financialYear";
 import {
   buildBankTransferFile,
@@ -161,7 +161,7 @@ export function PayrollProcessing({ data, month, setMonth, onAction, onRefresh, 
         {run && canSubmitPayroll(run.status) ? <KairoButton type="button" disabled={Boolean(busy)} onClick={() => void submitAndDistribute()}>{busy === "submit" ? "Submitting..." : "Submit Payroll"}</KairoButton> : null}
         {run?.status === "published" && failedDistributionEntries.length ? <KairoButton type="button" disabled={Boolean(busy)} onClick={() => void resumeFailed()}>Retry Failed Emails ({failedDistributionEntries.length})</KairoButton> : null}
         {run ? <KairoButton type="button" variant="danger" disabled={Boolean(busy)} onClick={() => void cancel()}>{busy === "cancel" ? "Cancelling..." : "Cancel Payroll"}</KairoButton> : null}
-        {run && canExportPayroll(run.status) ? <div className="ml-auto flex flex-wrap gap-3"><KairoButton type="button" disabled={Boolean(busy)} onClick={() => void downloadSalaryRegister(run, data.bankDetails || [])}>Download Salary Register</KairoButton>{data.role === "finance admin" ? <KairoButton type="button" variant="secondary" disabled={Boolean(busy)} onClick={exportBankFile}>Export Bank Transfer File</KairoButton> : null}</div> : null}
+        {run && canExportPayroll(run.status) ? <div className="ml-auto flex flex-wrap gap-3"><KairoButton type="button" disabled={Boolean(busy)} onClick={() => void downloadSalaryRegister(run, data.bankDetails || [])}>Download Salary Register</KairoButton>{data.role === "finance admin" ? <><KairoButton type="button" variant="secondary" disabled={Boolean(busy)} onClick={exportBankFile}>Export Bank Transfer File</KairoButton><KairoButton type="button" variant="secondary" disabled={Boolean(busy)} onClick={() => void (async()=>{setBusy("ecr");setExportError("");try{await downloadPayrollEcr(run.id);}catch(cause){setExportError(cause instanceof Error?cause.message:"Unable to generate EPFO ECR file.");}finally{setBusy("");}})()}>{busy === "ecr" ? "Generating ECR..." : "Download EPFO ECR"}</KairoButton></> : null}</div> : null}
       </div>
       {exportError && !confirmingBankExport ? <p role="alert" className="mt-4 whitespace-pre-line rounded-xl border border-red-200 bg-red-50 px-4 py-3 text-sm font-semibold text-red-700">{exportError}</p> : null}
     </Card>

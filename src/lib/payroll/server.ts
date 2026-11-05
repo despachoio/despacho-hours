@@ -20,6 +20,8 @@ import { buildBankTransferFile, salaryRegisterGrossPay } from "./exports";
 import { bankTransferFilename } from "./filenames";
 import { applicableRecurringAdjustments, payrollMonthDate, recurringComponentTotal } from "./recurringAdjustments";
 import { loadGratuityRegister } from "./gratuityRegister";
+import { buildEcrText, calculateStatutoryContributions, type CompanyStatutorySettings, type EmployeeStatutorySettings, type StatutoryContributionResult } from "./statutory";
+import { employeeStatutoryOrDefault, loadCompanyStatutorySettings, loadEmployeeStatutorySettings } from "./statutoryPersistence";
 
 const payrollBankFields = "payroll_bank_customer_id,payroll_bank_account_number,payroll_bank_ifsc_code,payroll_bank_branch_code,payroll_bank_currency";
 
@@ -100,7 +102,7 @@ export async function loadPayroll(request: Request, month?: string | null) {
   const salaryStructures = isFinanceAdminRole(actor.role)
     ? actor.admin.from("salary_structures").select("*,employees(id,employee_code,name,title,department,status)").order("effective_from", { ascending: false }).order("version", { ascending: false })
     : Promise.resolve({ data: [], error: null });
-  const [runs, structures, payrollSettings, employees, auditRows, companyBank, recurringAdjustments, form16Documents, form16Employees, gratuityRegister] = await Promise.all([
+  const [runs, structures, payrollSettings, employees, auditRows, companyBank, recurringAdjustments, form16Documents, form16Employees, gratuityRegister, statutorySettings, employeeStatutorySettings, statutoryHistory] = await Promise.all([
     actor.admin.from("payroll_runs").select("*").order("payroll_month", { ascending: false }).limit(120),
     salaryStructures,
     actor.admin.from("payroll_settings").select("*").eq("singleton_key", true).single(),
@@ -111,8 +113,11 @@ export async function loadPayroll(request: Request, month?: string | null) {
     actor.admin.from("payroll_form16_documents").select("id,employee_id,financial_year,storage_path,file_name,file_size_bytes,issued_on,uploaded_at,employees(id,employee_code,name)").order("financial_year", { ascending: false }),
     actor.admin.from("employees").select("id,employee_code,name,status,date_of_joining").order("employee_code"),
     loadGratuityRegister(actor.admin, asOfDate),
+    actor.admin.from("payroll_statutory_settings").select("*").order("effective_from", { ascending: false }),
+    actor.admin.from("employee_statutory_settings").select("*,employees(id,employee_code,name,status)").order("effective_from", { ascending: false }),
+    actor.admin.from("statutory_settings_history").select("*").order("changed_at", { ascending: false }).limit(100),
   ]);
-  const failure = runs.error || structures.error || payrollSettings.error || employees.error || auditRows.error || companyBank.error || recurringAdjustments.error || form16Documents.error || form16Employees.error;
+  const failure = runs.error || structures.error || payrollSettings.error || employees.error || auditRows.error || companyBank.error || recurringAdjustments.error || form16Documents.error || form16Employees.error || statutorySettings.error || employeeStatutorySettings.error || statutoryHistory.error;
   if (failure) throw new Error(failure.message);
   const runIds = (runs.data || []).map((run) => run.id);
   const runEntries = runIds.length
@@ -163,6 +168,9 @@ export async function loadPayroll(request: Request, month?: string | null) {
     form16Documents: form16Documents.data || [],
     form16Employees: form16Employees.data || [],
     gratuityRegister,
+    statutorySettings: statutorySettings.data || [],
+    employeeStatutorySettings: employeeStatutorySettings.data || [],
+    statutoryHistory: statutoryHistory.data || [],
     selectedRun,
     bankDetails,
     companyBankDetails: (companyBank.data || {
@@ -411,6 +419,8 @@ async function buildPayroll(request: Request, payrollMonth: string, preserveManu
   const structureCandidates = await actor.admin.from("salary_structures").select("*,employees!inner(id,employee_code,name,title,department,status)").eq("employees.status", "active").lte("effective_from", month).order("effective_from", { ascending: false }).order("version", { ascending: false });
   if (structureCandidates.error) throw new Error(structureCandidates.error.message);
   const structures = selectEffectiveSalaryStructures(structureCandidates.data || [], month);
+  const companyStatutorySettings = await loadCompanyStatutorySettings(actor.admin, month);
+  const employeeStatutorySettings = await loadEmployeeStatutorySettings(actor.admin, structures.map((structure) => structure.employee_id), month);
   const recurringResult = await actor.admin.from("recurring_payroll_adjustments").select("*").eq("enabled", true).lte("from_month", month).or(`to_month.is.null,to_month.gte.${month}`);
   if (recurringResult.error) throw new Error(recurringResult.error.message);
   const recurringAdjustments = (recurringResult.data || []) as RecurringPayrollAdjustment[];
@@ -427,9 +437,12 @@ async function buildPayroll(request: Request, payrollMonth: string, preserveManu
     const recurringTds = recurringComponentTotal(applicable, "tds");
     const bonus = manual && overrideFields.includes("bonus") ? Number(manual.bonus || 0) : recurringBonus;
     const tds = manual && overrideFields.includes("tds") ? Number(manual.tds || 0) : recurringTds;
-    const calculated = calculatePayroll({ grossSalary: Number(structure.gross_salary), basicPay: Number(structure.basic_pay), hra: Number(structure.hra), conveyanceAllowance: Number(structure.conveyance_allowance), otherAllowance: Number(structure.other_allowance), epfSalary: Number(structure.epf_salary), employeePf: Number(structure.employee_pf), employerPf: Number(structure.employer_pf), employerEps: Number(structure.employer_eps), bonus, leaveEncashment: Number(manual?.leave_encashment || 0), lopDays: lopByEmployee.get(structure.employee_id) || 0, periodDays: period.days, confirmedLopDeduction: manual ? Number(manual.lop_deduction || 0) : undefined, previousMonthAdjustment: Number(manual?.previous_month_adjustment || 0), tds, professionalTaxThreshold: config.professional_tax_threshold, professionalTaxAmount: config.professional_tax_amount });
+    const employeeStatutory = employeeStatutoryOrDefault(employeeStatutorySettings, structure.employee_id);
+    const ncpDays = Math.round(lopByEmployee.get(structure.employee_id) || 0);
+    const statutory = calculateStatutoryContributions({ eligiblePfSalary: Number(structure.basic_pay), employeeStatutorySettings: employeeStatutory, companyStatutorySettings, payrollPeriod: month, ncpDays });
+    const calculated = calculatePayroll({ grossSalary: Number(structure.gross_salary), basicPay: Number(structure.basic_pay), hra: Number(structure.hra), conveyanceAllowance: Number(structure.conveyance_allowance), otherAllowance: Number(structure.other_allowance), epfSalary: statutory.epfWages, employeePf: statutory.employeePfContribution, employerPf: statutory.employerPfContribution, employerEps: statutory.employerEpsContribution, bonus, leaveEncashment: Number(manual?.leave_encashment || 0), lopDays: lopByEmployee.get(structure.employee_id) || 0, periodDays: period.days, confirmedLopDeduction: manual ? Number(manual.lop_deduction || 0) : undefined, previousMonthAdjustment: Number(manual?.previous_month_adjustment || 0), tds, professionalTaxThreshold: config.professional_tax_threshold, professionalTaxAmount: config.professional_tax_amount });
     const recurringSnapshot = applicable.map(({ id, adjustment_type, component, amount, from_month, to_month }) => ({ id, adjustment_type, component, amount: Number(amount), from_month, to_month }));
-    return { payroll_run_id: run.id, employee_id: structure.employee_id, salary_structure_id: structure.id, salary_structure_version: structure.version, employee_code: employee.employee_code, employee_name: [employee.title, employee.name].filter(Boolean).join(" "), department: employee.department, payroll_month: month, period_start: period.start, period_end: period.end, gross_salary: calculated.grossSalary, basic_pay: calculated.basicPay, hra: calculated.hra, conveyance_allowance: calculated.conveyanceAllowance, other_allowance: calculated.otherAllowance, bonus: calculated.bonus, leave_encashment: calculated.leaveEncashment, epf_salary: calculated.epfSalary, employee_pf: calculated.employeePf, employer_pf: calculated.employerPf, employer_eps: calculated.employerEps, employer_total_contribution: calculated.employerTotalContribution, professional_tax: calculated.professionalTax, lop_days: calculated.lopDays, lop_recommended: calculated.lopRecommended, lop_deduction: calculated.lopDeduction, previous_month_adjustment: calculated.previousMonthAdjustment, tds: calculated.tds, total_earnings: calculated.totalEarnings, total_deductions: calculated.totalDeductions, net_salary: calculated.netSalary, recurring_adjustment_snapshot: recurringSnapshot, manual_override_fields: overrideFields, status: "draft" };
+    return { payroll_run_id: run.id, employee_id: structure.employee_id, salary_structure_id: structure.id, salary_structure_version: structure.version, employee_code: employee.employee_code, employee_name: [employee.title, employee.name].filter(Boolean).join(" "), department: employee.department, payroll_month: month, period_start: period.start, period_end: period.end, gross_salary: calculated.grossSalary, basic_pay: calculated.basicPay, hra: calculated.hra, conveyance_allowance: calculated.conveyanceAllowance, other_allowance: calculated.otherAllowance, bonus: calculated.bonus, leave_encashment: calculated.leaveEncashment, epf_salary: calculated.epfSalary, eps_wages: statutory.epsWages, edli_wages: statutory.edliWages, employee_pf: calculated.employeePf, employer_pf: calculated.employerPf, employer_eps: calculated.employerEps, employer_edli: statutory.employerEdliContribution, ncp_days: statutory.ncpDays, employer_total_contribution: statutory.totalEmployerStatutoryCost, statutory_snapshot: { companySettings: companyStatutorySettings, employeeSettings: employeeStatutory, result: statutory, payrollPeriod: month, resolvedAt: new Date().toISOString() }, professional_tax: calculated.professionalTax, lop_days: calculated.lopDays, lop_recommended: calculated.lopRecommended, lop_deduction: calculated.lopDeduction, previous_month_adjustment: calculated.previousMonthAdjustment, tds: calculated.tds, total_earnings: calculated.totalEarnings, total_deductions: calculated.totalDeductions, net_salary: calculated.netSalary, recurring_adjustment_snapshot: recurringSnapshot, manual_override_fields: overrideFields, status: "draft" };
   });
   if (rows.length) { const inserted = await actor.admin.from("payroll_entries").insert(rows); if (inserted.error) throw new Error(inserted.error.message); }
   const totals = rows.reduce((sum, row) => ({ gross: sum.gross + salaryRegisterGrossPay(row), net: sum.net + row.net_salary, pf: sum.pf + row.employer_pf, eps: sum.eps + row.employer_eps }), { gross: 0, net: 0, pf: 0, eps: 0 });
@@ -484,6 +497,15 @@ export async function transitionPayroll(request: Request, runId: string, action:
   };
   const transition = nextByAction[action];
   if (!transition || !transition.from.includes(current.data.status)) throw new Error(`Cannot ${action} payroll in ${current.data.status} status`);
+  if (action === "submit") {
+    const snapshots = await actor.admin.from("payroll_entries").select("employee_code,statutory_snapshot").eq("payroll_run_id", runId);
+    if (snapshots.error) throw new Error(snapshots.error.message);
+    const unresolved = (snapshots.data || []).flatMap((entry) => {
+      const snapshot = entry.statutory_snapshot as { result?: { validationErrors?: string[] } } | null;
+      return (snapshot?.result?.validationErrors || []).map((message) => `${entry.employee_code}: ${message}`);
+    });
+    if (unresolved.length) throw new Error(`Resolve statutory validation errors before finalizing payroll: ${unresolved.join(" ")}`);
+  }
   const now = new Date().toISOString();
   const fields: Record<string, unknown> = { status: transition.to, updated_at: now, updated_by: actor.userId };
   if (action === "approve") Object.assign(fields, { approved_at: now, approved_by: actor.userId });
@@ -515,6 +537,76 @@ export async function savePayrollSettings(request: Request, input: Partial<Payro
   if (update.error) throw new Error(update.error.message);
   await audit(actor.admin, actor, { action: "payroll_settings_changed", previous, next: update.data });
   return update.data;
+}
+
+function dateBefore(value: string) {
+  const date = new Date(`${value}T00:00:00Z`);
+  date.setUTCDate(date.getUTCDate() - 1);
+  return date.toISOString().slice(0, 10);
+}
+
+function statutoryCompanyValues(input: CompanyStatutorySettings & { change_reason?: string }) {
+  const effectiveFrom = validEffectiveDate(input.effective_from);
+  const reason = String(input.change_reason || "").trim();
+  if (!reason) throw new Error("A reason is required for a statutory settings change.");
+  const numeric = [input.employee_pf_rate, input.employer_pf_rate, input.eps_contribution_rate, input.additional_pohw_rate, input.employer_edli_rate];
+  if (numeric.some((value) => !Number.isFinite(Number(value)) || Number(value) < 0 || Number(value) > 100)) throw new Error("Contribution rates must be between 0% and 100%.");
+  if ([input.epf_wage_ceiling, input.standard_eps_wage_ceiling, input.standard_edli_wage_ceiling].some((value) => !Number.isFinite(Number(value)) || Number(value) < 0)) throw new Error("Statutory wage ceilings must be non-negative amounts.");
+  if ((input.eps_calculation_mode !== "standard" || input.edli_wage_mode !== "capped") && !String(input.filing_override_reason || "").trim()) throw new Error("A filing-specific configuration requires an authorization reason.");
+  return { ...input, effective_from: effectiveFrom, effective_to: null, change_reason: reason, filing_override_reason: String(input.filing_override_reason || "").trim() || null };
+}
+
+export async function saveCompanyStatutorySettings(request: Request, input: CompanyStatutorySettings & { change_reason?: string }) {
+  const actor = await payrollActor(request); payrollAdminOnly(actor.role);
+  const values = statutoryCompanyValues(input);
+  const finalized = await actor.admin.from("payroll_runs").select("id,payroll_month").in("status", ["approved", "locked", "published"]).gte("payroll_month", values.effective_from).limit(1).maybeSingle();
+  if (finalized.error) throw new Error(finalized.error.message);
+  if (finalized.data) throw new Error("Choose an effective date after finalized payroll. Historical payroll will not be recalculated.");
+  const future = await actor.admin.from("payroll_statutory_settings").select("id").gt("effective_from", values.effective_from).limit(1).maybeSingle();
+  if (future.error) throw new Error(future.error.message);
+  if (future.data) throw new Error("A later statutory configuration already exists. Choose an effective date after it.");
+  const previous = await actor.admin.from("payroll_statutory_settings").select("*").lte("effective_from", values.effective_from).order("effective_from", { ascending: false }).limit(1).maybeSingle();
+  if (previous.error) throw new Error(previous.error.message);
+  if (previous.data?.effective_from === values.effective_from) throw new Error("A statutory configuration already begins on this effective date.");
+  if (previous.data) {
+    const closed = await actor.admin.from("payroll_statutory_settings").update({ effective_to: dateBefore(values.effective_from) }).eq("id", previous.data.id);
+    if (closed.error) throw new Error(closed.error.message);
+  }
+  const inserted = await actor.admin.from("payroll_statutory_settings").insert({ ...values, created_by: actor.userId }).select("*").single();
+  if (inserted.error) throw new Error(inserted.error.message);
+  const history = await actor.admin.from("statutory_settings_history").insert({ setting_scope: "company", setting_id: inserted.data.id, action: "created", previous_value: previous.data || null, new_value: inserted.data, effective_from: values.effective_from, reason: values.change_reason, changed_by: actor.userId });
+  if (history.error) throw new Error(history.error.message);
+  await audit(actor.admin, actor, { action: "statutory_settings_changed", reason: values.change_reason, previous: previous.data, next: inserted.data });
+  return inserted.data;
+}
+
+export async function saveEmployeeStatutorySettings(request: Request, input: EmployeeStatutorySettings & { effective_from: string; override_reason?: string }) {
+  const actor = await payrollActor(request); payrollAdminOnly(actor.role);
+  const employeeId = String(input.employee_id || "");
+  await activeEmployee(actor.admin, employeeId);
+  const effectiveFrom = validEffectiveDate(input.effective_from);
+  const reason = String(input.override_reason || "").trim();
+  if (!reason) throw new Error("An authorization reason is required for employee statutory settings.");
+  if (input.epf_wage_override != null && (!Number.isFinite(Number(input.epf_wage_override)) || Number(input.epf_wage_override) < 0)) throw new Error("Enter a valid custom EPF wage ceiling.");
+  const finalized = await actor.admin.from("payroll_entries").select("id").eq("employee_id", employeeId).in("status", ["approved", "locked", "published"]).gte("payroll_month", effectiveFrom).limit(1).maybeSingle();
+  if (finalized.error) throw new Error(finalized.error.message);
+  if (finalized.data) throw new Error("Choose an effective date after this employee's finalized payroll.");
+  const future = await actor.admin.from("employee_statutory_settings").select("id").eq("employee_id", employeeId).gt("effective_from", effectiveFrom).limit(1).maybeSingle();
+  if (future.error) throw new Error(future.error.message);
+  if (future.data) throw new Error("A later employee statutory configuration already exists.");
+  const previous = await actor.admin.from("employee_statutory_settings").select("*").eq("employee_id", employeeId).lte("effective_from", effectiveFrom).order("effective_from", { ascending: false }).limit(1).maybeSingle();
+  if (previous.error) throw new Error(previous.error.message);
+  if (previous.data?.effective_from === effectiveFrom) throw new Error("Employee statutory settings already begin on this effective date.");
+  if (previous.data) {
+    const closed = await actor.admin.from("employee_statutory_settings").update({ effective_to: dateBefore(effectiveFrom) }).eq("id", previous.data.id);
+    if (closed.error) throw new Error(closed.error.message);
+  }
+  const inserted = await actor.admin.from("employee_statutory_settings").insert({ employee_id: employeeId, effective_from: effectiveFrom, effective_to: null, epf_applicable: input.epf_applicable, eps_membership_status: input.eps_membership_status, pension_higher_wages: input.pension_higher_wages, epf_wage_override: input.epf_wage_override, eps_wage_treatment: input.eps_wage_treatment, override_reason: reason, authorized_by: actor.userId }).select("*").single();
+  if (inserted.error) throw new Error(inserted.error.message);
+  const history = await actor.admin.from("statutory_settings_history").insert({ setting_scope: "employee", setting_id: inserted.data.id, employee_id: employeeId, action: "created", previous_value: previous.data || null, new_value: inserted.data, effective_from: effectiveFrom, reason, changed_by: actor.userId });
+  if (history.error) throw new Error(history.error.message);
+  await audit(actor.admin, actor, { action: "employee_statutory_settings_changed", reason, previous: previous.data, next: inserted.data });
+  return inserted.data;
 }
 
 export async function savePayrollBankSettings(request: Request, input: CompanyPayrollBankDetails) {
@@ -572,4 +664,24 @@ export async function exportPayrollBankTransfer(request: Request, runId: string)
     },
   });
   return { content, filename: bankTransferFilename(run.payroll_month) };
+}
+
+export async function exportPayrollEcr(request: Request, runId: string) {
+  const actor = await payrollActor(request); financePayrollOnly(actor.role);
+  const run = await actor.admin.from("payroll_runs").select("id,payroll_month,status").eq("id", runId).single();
+  if (run.error) throw new Error(run.error.message);
+  if (!['approved', 'locked', 'published'].includes(run.data.status)) throw new Error("Approve payroll before generating the EPFO ECR file.");
+  const entries = await actor.admin.from("payroll_entries").select("employee_id,employee_code,employee_name,gross_salary,statutory_snapshot").eq("payroll_run_id", runId).order("employee_code");
+  if (entries.error) throw new Error(entries.error.message);
+  const employeeIds = (entries.data || []).map((entry) => entry.employee_id);
+  const finance = employeeIds.length ? await actor.admin.from("employee_finance_details").select("employee_id,uan_number").in("employee_id", employeeIds) : { data: [], error: null };
+  if (finance.error) throw new Error(finance.error.message);
+  const uanByEmployee = new Map((finance.data || []).map((row) => [row.employee_id, String(row.uan_number || "")]));
+  const content = buildEcrText((entries.data || []).map((entry) => {
+    const snapshot = entry.statutory_snapshot as { result?: StatutoryContributionResult } | null;
+    if (!snapshot?.result) throw new Error(`${entry.employee_code}: finalized statutory calculation snapshot is missing.`);
+    return { uan: uanByEmployee.get(entry.employee_id) || "", memberName: entry.employee_name, grossWages: Number(entry.gross_salary), statutory: snapshot.result };
+  }));
+  await audit(actor.admin, actor, { action: "epfo_ecr_exported", runId, next: { payroll_month: run.data.payroll_month, employee_count: entries.data?.length || 0 } });
+  return { content, filename: `EPFO_ECR_${String(run.data.payroll_month).slice(0, 7)}.txt` };
 }

@@ -29,11 +29,11 @@ const PF_CHARGE_RATE = 0.005;
 const payrollMoney = (value: number) => Math.round((value + Number.EPSILON) * 100) / 100;
 
 export function payrollPfAmounts(
-  entry: Pick<PayrollEntry, "epf_salary" | "employee_pf" | "employer_pf" | "employer_eps">,
+  entry: Pick<PayrollEntry, "epf_salary" | "employee_pf" | "employer_pf" | "employer_eps"> & { employer_edli?: number },
 ) {
   const epfSalary = Number(entry.epf_salary || 0);
   const administrationCharges = payrollMoney(epfSalary * PF_CHARGE_RATE);
-  const edliCharges = payrollMoney(epfSalary * PF_CHARGE_RATE);
+  const edliCharges = entry.employer_edli == null ? payrollMoney(epfSalary * PF_CHARGE_RATE) : Number(entry.employer_edli);
 
   return {
     employeePf: Number(entry.employee_pf || 0),
