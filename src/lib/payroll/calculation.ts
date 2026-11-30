@@ -22,7 +22,7 @@ export type PayrollCalculationInput = {
   pfWageCeiling?: number;
 };
 
-export const PF_WAGE_CEILING_CHANGE_DATE = "2026-09-01";
+export const PF_WAGE_CEILING_CHANGE_DATE = "2026-09-17";
 export const LEGACY_PF_WAGE_CEILING = 15_000;
 export const CURRENT_PF_WAGE_CEILING = 25_000;
 

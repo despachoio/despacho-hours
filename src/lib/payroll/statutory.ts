@@ -71,7 +71,7 @@ export type StatutoryContributionResult = {
 };
 
 export const DEFAULT_STATUTORY_SETTINGS: CompanyStatutorySettings = {
-  effective_from: "2026-09-01",
+  effective_from: "2026-09-17",
   effective_to: null,
   epf_enabled: true,
   employee_pf_rate: 12,
@@ -82,14 +82,14 @@ export const DEFAULT_STATUTORY_SETTINGS: CompanyStatutorySettings = {
   rounding_method: "nearest_rupee",
   eps_enabled: true,
   eps_contribution_rate: 8.33,
-  standard_eps_wage_ceiling: 15_000,
+  standard_eps_wage_ceiling: 25_000,
   higher_wage_eps_support: false,
   additional_pohw_rate: 1.16,
   require_eps_verification: true,
   eps_calculation_mode: "standard",
   edli_enabled: true,
   edli_exempted_establishment: false,
-  standard_edli_wage_ceiling: 15_000,
+  standard_edli_wage_ceiling: 25_000,
   edli_wage_mode: "capped",
   employer_edli_rate: 0.5,
   epf_administration_rate: 0.5,

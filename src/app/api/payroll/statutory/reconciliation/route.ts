@@ -58,11 +58,18 @@ export async function POST(request: Request) {
       const historicalPositiveEps = whole(reference["Employer EPS"]) > 0 || whole(reference["EPS Wages"]) > 0;
       const higherWageCandidate = historicalPositiveEps && whole(reference["EPS Wages"]) > companySettings.standard_eps_wage_ceiling;
       const conflictingMembership = historicalPositiveEps && storedSettings?.eps_membership_status === "not_eligible";
+      const amendedMembershipReview = period >= "2026-09-01"
+        && !historicalPositiveEps
+        && storedSettings?.eps_membership_status === "not_eligible"
+        && whole(reference["EPF Wages"]) > 0
+        && whole(reference["EPF Wages"]) <= companySettings.standard_eps_wage_ceiling;
       const group = !employee || matches.length !== 1 || (referenceCounts.get(reference.uan) || 0) > 1 || conflictingMembership
         ? "conflict"
         : higherWageCandidate ? "higher_wage" : historicalPositiveEps ? "standard" : "zero";
       const proposal = higherWageCandidate
         ? "Historical EPS wages exceed the configured standard ceiling. Confirm membership and supporting higher-wage pension authorization individually."
+        : amendedMembershipReview
+          ? "Re-review EPS membership under G.S.R. 847(E). Historical zero EPS is not conclusive for an EPF member whose wages were within the revised ceiling on 17 September 2026."
         : historicalPositiveEps
           ? "Historical positive EPS is evidence of prior participation. Confirm current membership against official EPS records."
           : "Historical zero EPS is not proof of non-membership. Confirm the current status against official EPS records.";
@@ -78,6 +85,7 @@ export async function POST(request: Request) {
       if (!storedSettings || storedSettings.eps_membership_status === "unverified") add("blocking", "configuration", "EPS membership requires administrator verification against official records");
       if (conflictingMembership) add("blocking", "configuration", "Positive historical EPS conflicts with the current verified non-member status");
       if (!historicalPositiveEps && storedSettings?.eps_membership_status === "eligible") add("information", "historical_difference", "The workbook has zero historical EPS, but this alone does not invalidate the verified eligible status");
+      if (amendedMembershipReview) add("information", "configuration", "Re-review the verified non-member status under the amended EPS membership rule effective 17 September 2026; no status was changed automatically.");
       if (higherWageCandidate && (storedSettings?.pension_higher_wages !== "approved" || storedSettings.eps_wage_treatment !== "approved_higher_wage")) add("blocking", "configuration", "Higher-wage pension authorization requires individual review and supporting evidence");
       if (calculation) {
         for (const error of calculation.validationErrors) add("blocking", "calculation", error);
@@ -106,6 +114,7 @@ export async function POST(request: Request) {
         currentTreatment: storedSettings?.eps_wage_treatment || "standard",
         group,
         higherWageCandidate,
+        amendedMembershipReview,
         proposal,
         proposedSettings: { epsMembershipStatus: historicalPositiveEps ? "eligible" : "unverified", pensionHigherWages: higherWageCandidate ? "pending_verification" : "not_applicable", epsWageTreatment: "standard", effectiveFrom: period, verificationSource: `Contribution history: ${file.name} (requires confirmation against official membership records)`, authorizationReason: `Draft from ${payrollMonth} EPFO reconciliation; official EPS membership records reviewed and status confirmed.` },
         currentSettings: storedSettings ? { epfApplicable: storedSettings.epf_applicable, epsMembershipStatus: storedSettings.eps_membership_status, pensionHigherWages: storedSettings.pension_higher_wages, epfWageOverride: storedSettings.epf_wage_override, epsWageTreatment: storedSettings.eps_wage_treatment, verificationSource: storedSettings.verification_source || null, verifiedOn: storedSettings.verified_on || null } : null,
@@ -115,7 +124,7 @@ export async function POST(request: Request) {
       };
     });
     const totals = report.reduce((sum, row) => ({ employeePf: sum.employeePf + row.reference.employeePf, employerEps: sum.employerEps + row.reference.employerEps, employerPf: sum.employerPf + row.reference.employerPf, positiveEps: sum.positiveEps + (row.historicalEps === "positive" ? 1 : 0) }), { employeePf: 0, employerEps: 0, employerPf: 0, positiveEps: 0 });
-    const readiness = { verifiedMembers: report.filter((row) => row.currentMembershipStatus === "eligible").length, verifiedNonMembers: report.filter((row) => row.currentMembershipStatus === "not_eligible").length, unverified: report.filter((row) => row.currentMembershipStatus === "unverified").length, higherWagePending: report.filter((row) => row.higherWageCandidate && row.findings.some((finding) => finding.message.includes("Higher-wage pension authorization"))).length, blockingIssues: report.reduce((sum, row) => sum + row.findings.filter((finding) => finding.severity === "blocking").length, 0), informationalDifferences: report.reduce((sum, row) => sum + row.findings.filter((finding) => finding.severity !== "blocking").length, 0) };
+    const readiness = { verifiedMembers: report.filter((row) => row.currentMembershipStatus === "eligible").length, verifiedNonMembers: report.filter((row) => row.currentMembershipStatus === "not_eligible").length, unverified: report.filter((row) => row.currentMembershipStatus === "unverified").length, higherWagePending: report.filter((row) => row.higherWageCandidate && row.findings.some((finding) => finding.message.includes("Higher-wage pension authorization"))).length, amendedMembershipReviews: report.filter((row) => row.amendedMembershipReview).length, blockingIssues: report.reduce((sum, row) => sum + row.findings.filter((finding) => finding.severity === "blocking").length, 0), informationalDifferences: report.reduce((sum, row) => sum + row.findings.filter((finding) => finding.severity !== "blocking").length, 0) };
     return Response.json({ dryRun: true, payrollMonth, sourceFileName: file.name, summary: { employees: report.length, positiveEpsEmployees: totals.positiveEps, zeroEpsEmployees: report.length - totals.positiveEps, employeePf: totals.employeePf, employerEps: totals.employerEps, employerPf: totals.employerPf, totalEmployerContribution: totals.employerEps + totals.employerPf, combinedContribution: totals.employeePf + totals.employerEps + totals.employerPf, matched: report.filter((row) => row.matchStatus === "matched").length, unmatched: report.filter((row) => row.matchStatus === "unmatched").length, duplicateReferenceCount, duplicateDatabaseCount, groups: { standard: report.filter((row) => row.group === "standard").length, zero: report.filter((row) => row.group === "zero").length, higherWage: report.filter((row) => row.group === "higher_wage").length, conflict: report.filter((row) => row.group === "conflict").length } }, readiness: { ...readiness, readyForReprocessing: readiness.blockingIssues === 0 }, report });
   } catch (cause) {
     const message = cause instanceof Error ? cause.message : "Unable to reconcile EPFO membership";

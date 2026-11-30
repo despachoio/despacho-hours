@@ -73,12 +73,12 @@ describe("Payroll calculation engine", () => {
     expect(calculateSalaryStructure(30_000)).toEqual({ gross_salary: 30_000, basic_pay: 15_000, hra: 6_000, conveyance_allowance: 1_600, other_allowance: 7_400, epf_salary: 15_000, employee_pf: 1_800, employer_pf: 550, employer_eps: 1_250 });
   });
 
-  it("uses the effective-dated PF wage ceiling from September 2026", () => {
-    expect(pfWageCeilingForDate("2026-08-31")).toBe(15_000);
-    expect(pfWageCeilingForDate("2026-09-01")).toBe(25_000);
-    expect(calculateSalaryStructure(50_000, 1_600, "2026-08-31")).toMatchObject({ epf_salary: 15_000, employee_pf: 1_800, employer_pf: 550, employer_eps: 1_250 });
-    expect(calculateSalaryStructure(50_000, 1_600, "2026-09-01")).toMatchObject({ epf_salary: 25_000, employee_pf: 3_000, employer_pf: 917, employer_eps: 2_083 });
-    expect(calculateProvidentFund(20_000, "2026-09-01")).toMatchObject({ epfSalary: 20_000, employeePf: 2_400, employerPf: 734, employerEps: 1_666 });
+  it("uses the revised wage ceiling from 17 September 2026", () => {
+    expect(pfWageCeilingForDate("2026-09-16")).toBe(15_000);
+    expect(pfWageCeilingForDate("2026-09-17")).toBe(25_000);
+    expect(calculateSalaryStructure(50_000, 1_600, "2026-09-16")).toMatchObject({ epf_salary: 15_000, employee_pf: 1_800, employer_pf: 550, employer_eps: 1_250 });
+    expect(calculateSalaryStructure(50_000, 1_600, "2026-09-17")).toMatchObject({ epf_salary: 25_000, employee_pf: 3_000, employer_pf: 917, employer_eps: 2_083 });
+    expect(calculateProvidentFund(20_000, "2026-09-17")).toMatchObject({ epfSalary: 20_000, employeePf: 2_400, employerPf: 734, employerEps: 1_666 });
   });
 
   it("honours manually overridden salary components without changing deduction rules", () => {
@@ -545,7 +545,7 @@ describe("Payroll security and snapshot contracts", () => {
     expect(summary.tds).toBe(4);
   });
 
-  it("reconciles the November 2026 capped and filing-reference PF account totals", () => {
+  it("reconciles the November 2026 superseded and corrected statutory ceilings", () => {
     const companySettings = { ...DEFAULT_STATUTORY_SETTINGS, epf_administration_rate: 0.5, epf_administration_minimum: 500, edli_administration_rate: 0 };
     const base = { employee_id: "november", basic_pay: 0, hra: 0, conveyance_allowance: 0, other_allowance: 0, bonus: 0, leave_encashment: 0, gross_salary: 0, professional_tax: 0, lop_deduction: 0, previous_month_adjustment: 0, tds: 0, net_salary: 0, epf_salary: 465_000, employee_pf: 55_800, statutory_snapshot: { companySettings } };
     const capped = summarizePayroll([{ ...base, eps_wages: 172_500, edli_wages: 352_500, employer_pf: 41_425, employer_eps: 14_375 } as never]);

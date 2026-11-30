@@ -13,12 +13,12 @@ const employee = (overrides: Partial<EmployeeStatutorySettings> = {}): EmployeeS
   ...DEFAULT_EMPLOYEE_STATUTORY_SETTINGS,
   eps_membership_status: "eligible",
   pension_higher_wages: "not_applicable",
-  eps_wage_treatment: "filing_specific",
-  override_reason: "October 2026 validated ECR",
+  eps_wage_treatment: "standard",
+  override_reason: null,
   ...overrides,
 });
 
-const octoberCompany = { ...DEFAULT_STATUTORY_SETTINGS, effective_from: "2026-10-01", eps_calculation_mode: "filing_specific" as const, filing_override_reason: "October 2026 validated ECR" };
+const octoberCompany = { ...DEFAULT_STATUTORY_SETTINGS, effective_from: "2026-10-01", eps_calculation_mode: "standard" as const, filing_override_reason: null };
 
 function october(eligiblePfSalary: number, overrides: Partial<EmployeeStatutorySettings> = {}) {
   return calculateStatutoryContributions({ eligiblePfSalary, employeeStatutorySettings: employee(overrides), companyStatutorySettings: octoberCompany, payrollPeriod: "2026-10-01", ncpDays: 0 });
@@ -49,9 +49,9 @@ describe("centralized EPF, EPS and EDLI engine", () => {
     expect(result.validationErrors).toHaveLength(1);
   });
 
-  it("uses standard capped EPS and independently capped EDLI wages", () => {
+  it("uses the revised standard EPS and EDLI ceiling from 17 September 2026", () => {
     const result = calculateStatutoryContributions({ eligiblePfSalary: 25_000, employeeStatutorySettings: employee({ eps_wage_treatment: "standard", override_reason: null }), companyStatutorySettings: { ...DEFAULT_STATUTORY_SETTINGS, eps_calculation_mode: "standard" }, payrollPeriod: "2026-10-01" });
-    expect(result).toMatchObject({ epfWages: 25_000, epsWages: 15_000, edliWages: 15_000, employerEpsContribution: 1_250, employerPfContribution: 1_750, employerEdliContribution: 75 });
+    expect(result).toMatchObject({ epfWages: 25_000, epsWages: 25_000, edliWages: 25_000, employerEpsContribution: 2_083, employerPfContribution: 917, employerEdliContribution: 125 });
   });
 
   it("honours an authorized employee EPF wage override", () => {
@@ -78,6 +78,7 @@ describe("centralized EPF, EPS and EDLI engine", () => {
 describe("statutory persistence and authorization contracts", () => {
   const migration = readFileSync("supabase/migrations/202611050001_payroll_statutory_contributions.sql", "utf8");
   const verificationMigration = readFileSync("supabase/migrations/202611300001_employee_eps_verification.sql", "utf8");
+  const revisedCeilingMigration = readFileSync("supabase/migrations/202611300003_revised_eps_edli_ceiling.sql", "utf8");
   const server = readFileSync("src/lib/payroll/server.ts", "utf8");
   const settingsUi = readFileSync("src/components/payroll/StatutoryContributionsSettings.tsx", "utf8");
   const processingUi = readFileSync("src/components/payroll/PayrollAdministration.tsx", "utf8");
@@ -91,6 +92,14 @@ describe("statutory persistence and authorization contracts", () => {
     expect(migration).toContain("employee_statutory_admin_all");
     expect(server).toContain("saveCompanyStatutorySettings");
     expect(server).toContain("payrollAdminOnly(actor.role)");
+  });
+
+  it("preserves the previous policy and applies the revised EPS and EDLI ceilings from 17 September 2026", () => {
+    expect(revisedCeilingMigration).toContain("effective_to = '2026-09-16'");
+    expect(revisedCeilingMigration).toContain("'2026-09-17'");
+    expect(revisedCeilingMigration).toContain("standard_eps_wage_ceiling");
+    expect(revisedCeilingMigration).toContain("standard_edli_wage_ceiling");
+    expect(revisedCeilingMigration).toContain("statutory_ceiling_revision_2026");
   });
 
   it("stores immutable calculation snapshots and exports ECR from the snapshot", () => {
@@ -148,10 +157,12 @@ describe("statutory persistence and authorization contracts", () => {
     expect(reconciliationRoute).toContain("This is not classified as an engine error");
     expect(reconciliationRoute).toContain('"statutory_ceiling"');
     expect(reconciliationRoute).toContain('epsWageTreatment: "standard"');
+    expect(reconciliationRoute).toContain("amendedMembershipReview");
+    expect(reconciliationRoute).toContain("G.S.R. 847(E)");
   });
 
   it("reports payroll readiness using verified, unresolved, blocking, and informational counts", () => {
-    for (const field of ["verifiedMembers", "verifiedNonMembers", "unverified", "higherWagePending", "blockingIssues", "informationalDifferences", "readyForReprocessing"]) expect(reconciliationRoute).toContain(field);
+    for (const field of ["verifiedMembers", "verifiedNonMembers", "unverified", "higherWagePending", "amendedMembershipReviews", "blockingIssues", "informationalDifferences", "readyForReprocessing"]) expect(reconciliationRoute).toContain(field);
     expect(settingsUi).toContain("Payroll is not ready for reprocessing");
   });
 
@@ -175,7 +186,7 @@ describe("statutory persistence and authorization contracts", () => {
 describe("EPFO ECR text", () => {
   it("uses the required field order, delimiter, whole rupees and no header", () => {
     const content = buildEcrText([{ uan: "999999999999", memberName: "Example Employee", grossWages: 25_000, statutory: october(18_000) }]);
-    expect(content).toBe("999999999999#~#Example Employee#~#25000#~#18000#~#18000#~#15000#~#2160#~#1499#~#661#~#0#~#0");
+    expect(content).toBe("999999999999#~#Example Employee#~#25000#~#18000#~#18000#~#18000#~#2160#~#1499#~#661#~#0#~#0");
   });
 
   it("blocks invalid UANs and unresolved statutory validation errors", () => {
