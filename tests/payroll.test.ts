@@ -10,6 +10,7 @@ import { canApprovePayroll, canEditPayroll, canExportPayroll, canSubmitPayroll, 
 import { buildBankTransferFile, payrollPfAmounts, salaryRegisterGrossPay, salaryRegisterHeaders, salaryRegisterRows, stripEmployeeTitle, summarizePayroll, summarizePayrollByMonth } from "../src/lib/payroll/exports";
 import { calculateSalaryStructure, latestSalaryStructure, salaryStructureDisplayStatus, selectEffectiveSalaryStructures } from "../src/lib/payroll/salaryStructures";
 import { applicableRecurringAdjustments, payrollMonthDate, recurringAdjustmentStatus, recurringComponentTotal } from "../src/lib/payroll/recurringAdjustments";
+import { DEFAULT_STATUTORY_SETTINGS } from "../src/lib/payroll/statutory";
 import type { PayrollRun, RecurringPayrollAdjustment, SalaryStructure } from "../src/lib/payroll/types";
 
 const source = (path: string) => readFileSync(path, "utf8");
@@ -528,17 +529,30 @@ describe("Payroll security and snapshot contracts", () => {
     expect(policy).not.toContain('id: "rewards"');
   });
 
-  it("aggregates Finance payroll summary values without changing calculations", () => {
+  it("aggregates Finance payroll statutory accounts with establishment-level rounding", () => {
     const summary = summarizePayroll([{ employee_id: "one", basic_pay: 10, hra: 5, conveyance_allowance: 2, other_allowance: 3, bonus: 1, leave_encashment: 4, gross_salary: 20, epf_salary: 100, employee_pf: 2, employer_pf: 1, employer_eps: 1, professional_tax: 1, lop_deduction: 2, previous_month_adjustment: 3, tds: 4, net_salary: 14 } as never]);
     expect(summary.employeesProcessed).toBe(1);
     expect(summary.grossPayroll).toBe(25);
     expect(summary.grossSalary).toBe(25);
-    expect(summary.administrationCharges).toBe(0.5);
-    expect(summary.edliCharges).toBe(0.5);
-    expect(summary.totalPf).toBe(5);
+    expect(summary.administrationCharges).toBe(1);
+    expect(summary.edliCharges).toBe(1);
+    expect(summary.account01).toBe(3);
+    expect(summary.account10).toBe(1);
+    expect(summary.account22).toBe(0);
+    expect(summary.totalPf).toBe(6);
     expect(summary.netPayroll).toBe(14);
     expect(summary.lop).toBe(2);
     expect(summary.tds).toBe(4);
+  });
+
+  it("reconciles the November 2026 capped and filing-reference PF account totals", () => {
+    const companySettings = { ...DEFAULT_STATUTORY_SETTINGS, epf_administration_rate: 0.5, epf_administration_minimum: 500, edli_administration_rate: 0 };
+    const base = { employee_id: "november", basic_pay: 0, hra: 0, conveyance_allowance: 0, other_allowance: 0, bonus: 0, leave_encashment: 0, gross_salary: 0, professional_tax: 0, lop_deduction: 0, previous_month_adjustment: 0, tds: 0, net_salary: 0, epf_salary: 465_000, employee_pf: 55_800, statutory_snapshot: { companySettings } };
+    const capped = summarizePayroll([{ ...base, eps_wages: 172_500, edli_wages: 352_500, employer_pf: 41_425, employer_eps: 14_375 } as never]);
+    expect(capped).toMatchObject({ account01: 97_225, account02: 2_325, account10: 14_375, account21: 1_763, account22: 0, totalPf: 115_688 });
+
+    const filingReference = summarizePayroll([{ ...base, eps_wages: 192_500, edli_wages: 465_000, employer_pf: 39_761, employer_eps: 16_039 } as never]);
+    expect(filingReference).toMatchObject({ account01: 95_561, account02: 2_325, account10: 16_039, account21: 2_325, account22: 0, totalPf: 116_250 });
   });
 
   it("keeps Finance payroll summary exports separated by selected month", () => {

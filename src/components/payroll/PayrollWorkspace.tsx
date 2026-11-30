@@ -7,7 +7,7 @@ import { currentFinancialYear, financialYearFromValue, financialYearOptions, isI
 import { payrollMonthLabel, payslipFilename } from "@/lib/payroll/filenames";
 import { MANUAL_PAYROLL_FIELDS, type ManualPayrollField } from "@/lib/payroll/labels";
 import { normalizePayrollNumber } from "@/lib/payroll/numbers";
-import { payrollPfAmounts, salaryRegisterGrossPay } from "@/lib/payroll/exports";
+import { salaryRegisterGrossPay, summarizePayroll } from "@/lib/payroll/exports";
 import { calculateGratuityEstimate, GRATUITY_CEILING, REGULAR_GRATUITY_ELIGIBILITY_MONTHS, type GratuityProfile } from "@/lib/payroll/gratuity";
 import type { GratuityRegisterRow } from "@/lib/payroll/gratuityRegister";
 import { isFinanceAdminRole } from "@/lib/roles";
@@ -646,20 +646,7 @@ function PayrollHistory({ entries }: { entries: PayrollEntry[] }) {
 function Empty({text}:{text:string}) { return <p className="px-6 py-14 text-center text-sm text-slate-400">{text}</p>; }
 
 function payrollRunBreakdown(run: PayrollRun) {
-  const entries = run.entries || [];
-  return entries.reduce((summary, entry) => {
-    const pf = payrollPfAmounts(entry);
-    return {
-      employeePf: summary.employeePf + pf.employeePf,
-      employerPf: summary.employerPf + pf.employerPf,
-      employerEps: summary.employerEps + pf.employerEps,
-      administrationCharges: summary.administrationCharges + pf.administrationCharges,
-      edliCharges: summary.edliCharges + pf.edliCharges,
-      totalPf: summary.totalPf + pf.totalPf,
-      professionalTax: summary.professionalTax + Number(entry.professional_tax || 0),
-      tds: summary.tds + Number(entry.tds || 0),
-    };
-  }, { employeePf: 0, employerPf: 0, employerEps: 0, administrationCharges: 0, edliCharges: 0, totalPf: 0, professionalTax: 0, tds: 0 });
+  return summarizePayroll(run.entries || []);
 }
 
 type PayrollDashboardIconName = "calendar" | "status" | "processing-date" | "employees" | "gross" | "deductions" | "net";
@@ -729,11 +716,12 @@ function FinanceDashboard({ data, onViewProcessing }: { data: PayrollData; onVie
       employerEps: sum.employerEps + deductions.employerEps,
       administrationCharges: sum.administrationCharges + deductions.administrationCharges,
       edliCharges: sum.edliCharges + deductions.edliCharges,
+      edliAdministrationCharges: sum.edliAdministrationCharges + deductions.edliAdministrationCharges,
       totalPf: sum.totalPf + deductions.totalPf,
       professionalTax: sum.professionalTax + deductions.professionalTax,
       tds: sum.tds + deductions.tds,
     };
-  }, { processed: 0, net: 0, employeePf: 0, employerPf: 0, employerEps: 0, administrationCharges: 0, edliCharges: 0, totalPf: 0, professionalTax: 0, tds: 0 }), [runs]);
+  }, { processed: 0, net: 0, employeePf: 0, employerPf: 0, employerEps: 0, administrationCharges: 0, edliCharges: 0, edliAdministrationCharges: 0, totalPf: 0, professionalTax: 0, tds: 0 }), [runs]);
   const latestStatus = latestRun ? payrollStatusPresentation(latestRun.status) : null;
 
   return <div className="space-y-8">
@@ -772,8 +760,8 @@ function FinanceDashboard({ data, onViewProcessing }: { data: PayrollData; onVie
 
     <Card>
       <div className="border-b border-slate-100 px-6 py-5"><p className="text-xs font-bold uppercase tracking-[.18em] text-[var(--kairo-primary)]">Statutory overview</p><h3 className="mt-2 text-xl font-bold text-slate-950">Financial Year Contributions &amp; Taxes</h3><p className="mt-1 text-sm text-slate-500">Supporting statutory totals for {financialYearFromValue(selectedYear)?.label || selectedYear}.</p></div>
-      <div className="grid grid-cols-1 gap-px bg-slate-200 sm:grid-cols-2 xl:grid-cols-7">
-        {[["Employee PF", totals.employeePf, "text-cyan-700"], ["Employer PF", totals.employerPf, "text-violet-700"], ["Employer EPS", totals.employerEps, "text-indigo-700"], ["Admin Charges", totals.administrationCharges, "text-sky-700"], ["EDLI Charges", totals.edliCharges, "text-blue-700"], ["Professional Tax", totals.professionalTax, "text-rose-700"], ["TDS", totals.tds, "text-amber-700"]].map(([label, value, colour]) => <div key={String(label)} className="bg-white px-6 py-5"><p className="text-[10px] font-bold uppercase tracking-[.16em] text-slate-400">{label}</p><p className={`mt-2 text-xl font-bold ${colour}`}>{money(Number(value))}</p></div>)}
+      <div className="grid grid-cols-1 gap-px bg-slate-200 sm:grid-cols-2 xl:grid-cols-8">
+        {[["Employee PF", totals.employeePf, "text-cyan-700"], ["Employer PF", totals.employerPf, "text-violet-700"], ["Employer EPS", totals.employerEps, "text-indigo-700"], ["Admin Charges", totals.administrationCharges, "text-sky-700"], ["EDLI Charges", totals.edliCharges, "text-blue-700"], ["EDLI Admin", totals.edliAdministrationCharges, "text-slate-700"], ["Professional Tax", totals.professionalTax, "text-rose-700"], ["TDS", totals.tds, "text-amber-700"]].map(([label, value, colour]) => <div key={String(label)} className="bg-white px-6 py-5"><p className="text-[10px] font-bold uppercase tracking-[.16em] text-slate-400">{label}</p><p className={`mt-2 text-xl font-bold ${colour}`}>{money(Number(value))}</p></div>)}
       </div>
     </Card>
   </div>;

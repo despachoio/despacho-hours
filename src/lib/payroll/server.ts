@@ -587,9 +587,10 @@ function statutoryCompanyValues(input: CompanyStatutorySettings & { change_reaso
   const effectiveFrom = validEffectiveDate(input.effective_from);
   const reason = String(input.change_reason || "").trim();
   if (!reason) throw new Error("A reason is required for a statutory settings change.");
-  const numeric = [input.employee_pf_rate, input.employer_pf_rate, input.eps_contribution_rate, input.additional_pohw_rate, input.employer_edli_rate];
+  const numeric = [input.employee_pf_rate, input.employer_pf_rate, input.eps_contribution_rate, input.additional_pohw_rate, input.employer_edli_rate, input.epf_administration_rate, input.edli_administration_rate];
   if (numeric.some((value) => !Number.isFinite(Number(value)) || Number(value) < 0 || Number(value) > 100)) throw new Error("Contribution rates must be between 0% and 100%.");
   if ([input.epf_wage_ceiling, input.standard_eps_wage_ceiling, input.standard_edli_wage_ceiling].some((value) => !Number.isFinite(Number(value)) || Number(value) < 0)) throw new Error("Statutory wage ceilings must be non-negative amounts.");
+  if (!Number.isFinite(Number(input.epf_administration_minimum)) || Number(input.epf_administration_minimum) < 0) throw new Error("EPF administration minimum must be a non-negative amount.");
   if ((input.eps_calculation_mode !== "standard" || input.edli_wage_mode !== "capped") && !String(input.filing_override_reason || "").trim()) throw new Error("A filing-specific configuration requires an authorization reason.");
   return { ...input, effective_from: effectiveFrom, effective_to: null, change_reason: reason, filing_override_reason: String(input.filing_override_reason || "").trim() || null };
 }

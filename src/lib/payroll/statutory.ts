@@ -25,6 +25,9 @@ export type CompanyStatutorySettings = {
   standard_edli_wage_ceiling: number;
   edli_wage_mode: "capped" | "filing_specific";
   employer_edli_rate: number;
+  epf_administration_rate: number;
+  epf_administration_minimum: number;
+  edli_administration_rate: number;
   filing_override_reason?: string | null;
 };
 
@@ -89,6 +92,9 @@ export const DEFAULT_STATUTORY_SETTINGS: CompanyStatutorySettings = {
   standard_edli_wage_ceiling: 15_000,
   edli_wage_mode: "capped",
   employer_edli_rate: 0.5,
+  epf_administration_rate: 0.5,
+  epf_administration_minimum: 500,
+  edli_administration_rate: 0,
   filing_override_reason: null,
 };
 
@@ -123,9 +129,10 @@ export function calculateStatutoryContributions(input: StatutoryCalculationInput
 
   if (!finiteNonNegative(eligiblePfSalary)) validationErrors.push("Eligible PF salary must be a non-negative amount.");
   if (!Number.isInteger(ncpDays) || ncpDays < 0 || ncpDays > 31) validationErrors.push("NCP days must be a whole number between 0 and 31.");
-  for (const [label, value] of [["Employee PF", company.employee_pf_rate], ["Employer PF", company.employer_pf_rate], ["EPS", company.eps_contribution_rate], ["EDLI", company.employer_edli_rate]] as const) {
+  for (const [label, value] of [["Employee PF", company.employee_pf_rate], ["Employer PF", company.employer_pf_rate], ["EPS", company.eps_contribution_rate], ["EDLI", company.employer_edli_rate], ["EPF administration", company.epf_administration_rate], ["EDLI administration", company.edli_administration_rate]] as const) {
     if (!Number.isFinite(value) || value < 0 || value > 100) validationErrors.push(`${label} contribution rate must be between 0% and 100%.`);
   }
+  if (!finiteNonNegative(company.epf_administration_minimum)) validationErrors.push("EPF administration minimum must be a non-negative amount.");
   for (const [label, value] of [["EPF", company.epf_wage_ceiling], ["EPS", company.standard_eps_wage_ceiling], ["EDLI", company.standard_edli_wage_ceiling]] as const) {
     if (!finiteNonNegative(value)) validationErrors.push(`${label} wage ceiling must be a non-negative amount.`);
   }

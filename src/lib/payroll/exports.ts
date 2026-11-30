@@ -173,8 +173,17 @@ export type PayrollSummary = {
   employeePf: number;
   employerPf: number;
   employerEps: number;
+  epfWages: number;
+  epsWages: number;
+  edliWages: number;
   administrationCharges: number;
   edliCharges: number;
+  edliAdministrationCharges: number;
+  account01: number;
+  account02: number;
+  account10: number;
+  account21: number;
+  account22: number;
   totalPf: number;
   professionalTax: number;
   lop: number;
@@ -193,7 +202,7 @@ export type MonthlyPayrollSummary = {
 
 export function summarizePayroll(entries: PayrollEntry[]): PayrollSummary {
   const employeeIds = new Set<string>();
-  return entries.reduce<PayrollSummary>((summary, entry) => {
+  const summary = entries.reduce<PayrollSummary>((summary, entry) => {
     employeeIds.add(entry.employee_id);
     summary.basicPay += Number(entry.basic_pay || 0);
     summary.hra += Number(entry.hra || 0);
@@ -207,9 +216,9 @@ export function summarizePayroll(entries: PayrollEntry[]): PayrollSummary {
     summary.employeePf += pf.employeePf;
     summary.employerPf += pf.employerPf;
     summary.employerEps += pf.employerEps;
-    summary.administrationCharges += pf.administrationCharges;
-    summary.edliCharges += pf.edliCharges;
-    summary.totalPf += pf.totalPf;
+    summary.epfWages += Number(entry.epf_salary || 0);
+    summary.epsWages += Number(entry.eps_wages || 0);
+    summary.edliWages += Number(entry.edli_wages == null ? entry.epf_salary : entry.edli_wages || 0);
     summary.professionalTax += Number(entry.professional_tax || 0);
     summary.lop += Number(entry.lop_deduction || 0);
     summary.previousMonthAdjustment += Number(entry.previous_month_adjustment || 0);
@@ -222,10 +231,37 @@ export function summarizePayroll(entries: PayrollEntry[]): PayrollSummary {
   }, {
     basicPay: 0, hra: 0, conveyanceAllowance: 0, otherAllowance: 0, bonus: 0,
     leaveEncashment: 0, grossSalary: 0, employeePf: 0, employerPf: 0,
-    employerEps: 0, administrationCharges: 0, edliCharges: 0, totalPf: 0,
+    employerEps: 0, epfWages: 0, epsWages: 0, edliWages: 0,
+    administrationCharges: 0, edliCharges: 0, edliAdministrationCharges: 0,
+    account01: 0, account02: 0, account10: 0, account21: 0, account22: 0, totalPf: 0,
     professionalTax: 0, lop: 0, previousMonthAdjustment: 0,
     tds: 0, netSalary: 0, employeesProcessed: 0, grossPayroll: 0, netPayroll: 0,
   });
+
+  const companySettings = entries.find((entry) => "companySettings" in (entry.statutory_snapshot || {}))
+    ?.statutory_snapshot.companySettings;
+  const epfAdministrationRate = Number(companySettings?.epf_administration_rate ?? 0.5);
+  const epfAdministrationMinimum = companySettings
+    ? Number(companySettings.epf_administration_minimum ?? 500)
+    : 0;
+  const edliRate = Number(companySettings?.employer_edli_rate ?? 0.5);
+  const edliAdministrationRate = Number(companySettings?.edli_administration_rate ?? 0);
+
+  // Accounts 02, 21, and 22 are establishment-level challan amounts. Calculate
+  // them once from the stored payroll wage bases so employee-level rounding does
+  // not create a reconciliation drift. Historical entry values remain untouched.
+  summary.administrationCharges = summary.epfWages > 0
+    ? Math.max(Math.round(summary.epfWages * epfAdministrationRate / 100), epfAdministrationMinimum)
+    : 0;
+  summary.edliCharges = Math.round(summary.edliWages * edliRate / 100);
+  summary.edliAdministrationCharges = Math.round(summary.edliWages * edliAdministrationRate / 100);
+  summary.account01 = summary.employeePf + summary.employerPf;
+  summary.account02 = summary.administrationCharges;
+  summary.account10 = summary.employerEps;
+  summary.account21 = summary.edliCharges;
+  summary.account22 = summary.edliAdministrationCharges;
+  summary.totalPf = summary.account01 + summary.account02 + summary.account10 + summary.account21 + summary.account22;
+  return summary;
 }
 
 export function summarizePayrollByMonth(
