@@ -81,6 +81,8 @@ describe("statutory persistence and authorization contracts", () => {
   const server = readFileSync("src/lib/payroll/server.ts", "utf8");
   const settingsUi = readFileSync("src/components/payroll/StatutoryContributionsSettings.tsx", "utf8");
   const processingUi = readFileSync("src/components/payroll/PayrollAdministration.tsx", "utf8");
+  const reconciliationRoute = readFileSync("src/app/api/payroll/statutory/reconciliation/route.ts", "utf8");
+  const payrollRoute = readFileSync("src/app/api/payroll/route.ts", "utf8");
 
   it("enforces non-overlapping effective dates and admin-only RLS", () => {
     expect(migration).toContain("prevent_overlapping_statutory_settings");
@@ -119,6 +121,36 @@ describe("statutory persistence and authorization contracts", () => {
     expect(server).toContain('!["draft", "under_review", "approved"].includes(current.data.status)');
     expect(server).toContain("generated or queued payslip distribution records cannot be cancelled");
     expect(processingUi).toContain("Retry Failed Emails");
+  });
+
+  it("prepopulates individual reconciliation review without auto-saving it", () => {
+    expect(settingsUi).toContain("Proposed draft — not verified or saved");
+    expect(settingsUi).toContain("reviewReconciliationRow");
+    expect(settingsUi).toContain('["EDLI Wages", reviewRow.reference.edliWages]');
+    expect(settingsUi).toContain("Historical {label}");
+    expect(settingsUi).toContain("Contribution-history pattern; official-record confirmation required");
+  });
+
+  it("guards bulk verification with Finance access, official-record confirmation, and audit-preserving saves", () => {
+    expect(server).toContain("saveBulkEmployeeStatutorySettings");
+    expect(server).toContain("financePayrollOnly(actor.role)");
+    expect(server).toContain("official_records_reviewed");
+    expect(server).toContain("await saveEmployeeStatutorySettings(request");
+    expect(payrollRoute).toContain("bulk_verify_employee_statutory_settings");
+    expect(settingsUi).toContain("I confirm that official EPS membership records");
+    expect(settingsUi).toContain("Confirmation summary");
+  });
+
+  it("keeps higher-wage pension on individual review and explains ceiling-driven EDLI differences", () => {
+    expect(server).toContain("Higher-wage EPS treatment requires an individually approved pension-on-higher-wages authorization.");
+    expect(reconciliationRoute).toContain('group === "higher_wage"');
+    expect(reconciliationRoute).toContain("This is not classified as an engine error");
+    expect(reconciliationRoute).toContain('"statutory_ceiling"');
+  });
+
+  it("reports payroll readiness using verified, unresolved, blocking, and informational counts", () => {
+    for (const field of ["verifiedMembers", "verifiedNonMembers", "unverified", "higherWagePending", "blockingIssues", "informationalDifferences", "readyForReprocessing"]) expect(reconciliationRoute).toContain(field);
+    expect(settingsUi).toContain("Payroll is not ready for reprocessing");
   });
 });
 

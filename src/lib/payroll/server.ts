@@ -628,6 +628,7 @@ export async function saveEmployeeStatutorySettings(request: Request, input: Emp
   const verificationSource = String(input.verification_source || "").trim();
   const verifiedOn = input.verified_on ? validEffectiveDate(input.verified_on) : null;
   if (input.eps_membership_status !== "unverified" && (!verificationSource || !verifiedOn)) throw new Error("Verified EPS membership requires an official verification source and verification date.");
+  if (input.eps_wage_treatment === "approved_higher_wage" && input.pension_higher_wages !== "approved") throw new Error("Higher-wage EPS treatment requires an individually approved pension-on-higher-wages authorization.");
   if (input.epf_wage_override != null && (!Number.isFinite(Number(input.epf_wage_override)) || Number(input.epf_wage_override) < 0)) throw new Error("Enter a valid custom EPF wage ceiling.");
   const finalized = await actor.admin.from("payroll_entries").select("id").eq("employee_id", employeeId).in("status", ["approved", "locked", "published"]).gte("payroll_month", effectiveFrom).limit(1).maybeSingle();
   if (finalized.error) throw new Error(finalized.error.message);
@@ -648,6 +649,59 @@ export async function saveEmployeeStatutorySettings(request: Request, input: Emp
   if (history.error) throw new Error(history.error.message);
   await audit(actor.admin, actor, { action: "employee_statutory_settings_changed", reason, previous: previous.data, next: inserted.data });
   return inserted.data;
+}
+
+export async function saveBulkEmployeeStatutorySettings(request: Request, input: {
+  employee_ids: string[];
+  eps_membership_status: "eligible" | "not_eligible";
+  verification_source: string;
+  verified_on: string;
+  effective_from: string;
+  override_reason: string;
+  official_records_reviewed: boolean;
+}) {
+  const actor = await payrollActor(request); financePayrollOnly(actor.role);
+  const employeeIds = [...new Set(input.employee_ids.map(String).filter(Boolean))];
+  if (!input.official_records_reviewed) throw new Error("Confirm that official EPS membership records were reviewed before bulk verification.");
+  if (!["eligible", "not_eligible"].includes(input.eps_membership_status)) throw new Error("Select a valid confirmed EPS membership status.");
+  if (!employeeIds.length || employeeIds.length > 100) throw new Error("Select between 1 and 100 employees for bulk verification.");
+  const effectiveFrom = validEffectiveDate(input.effective_from);
+  const verifiedOn = validEffectiveDate(input.verified_on);
+  const verificationSource = String(input.verification_source || "").trim();
+  const reason = String(input.override_reason || "").trim();
+  if (!verificationSource || !reason) throw new Error("Verification source and authorization reason are required.");
+
+  // Preflight the complete selection before the first effective-dated write.
+  const [employeeRows, finalizedRows, futureRows, sameDateRows] = await Promise.all([
+    actor.admin.from("employees").select("id,status").in("id", employeeIds),
+    actor.admin.from("payroll_entries").select("employee_id").in("employee_id", employeeIds).in("status", ["approved", "locked", "published"]).gte("payroll_month", effectiveFrom),
+    actor.admin.from("employee_statutory_settings").select("employee_id").in("employee_id", employeeIds).gt("effective_from", effectiveFrom),
+    actor.admin.from("employee_statutory_settings").select("employee_id").in("employee_id", employeeIds).eq("effective_from", effectiveFrom),
+  ]);
+  const failure = employeeRows.error || finalizedRows.error || futureRows.error || sameDateRows.error;
+  if (failure) throw new Error(failure.message);
+  const activeIds = new Set((employeeRows.data || []).filter((row) => row.status === "active").map((row) => row.id));
+  const blockedIds = new Set([...(finalizedRows.data || []), ...(futureRows.data || []), ...(sameDateRows.data || [])].map((row) => row.employee_id));
+  if (employeeIds.some((id) => !activeIds.has(id))) throw new Error("Bulk verification includes an employee who is not active or no longer available.");
+  if (blockedIds.size) throw new Error(`${blockedIds.size} selected employee${blockedIds.size === 1 ? " has" : "s have"} finalized payroll or a conflicting effective-dated setting. Review individually.`);
+
+  for (const employeeId of employeeIds) {
+    await saveEmployeeStatutorySettings(request, {
+      employee_id: employeeId,
+      effective_from: effectiveFrom,
+      effective_to: null,
+      epf_applicable: true,
+      eps_membership_status: input.eps_membership_status,
+      pension_higher_wages: "not_applicable",
+      epf_wage_override: null,
+      eps_wage_treatment: "standard",
+      override_reason: reason,
+      verification_source: verificationSource,
+      verified_on: verifiedOn,
+      verified_by: actor.userId,
+    });
+  }
+  return { saved: employeeIds.length, employeeIds };
 }
 
 export async function savePayrollBankSettings(request: Request, input: CompanyPayrollBankDetails) {

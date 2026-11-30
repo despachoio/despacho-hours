@@ -56,25 +56,43 @@ export async function POST(request: Request) {
       const employee = matches.length === 1 ? matches[0] : null;
       const storedSettings = employee ? employeeStatutoryOrDefault(employeeSettings, employee.id) : null;
       const historicalPositiveEps = whole(reference["Employer EPS"]) > 0 || whole(reference["EPS Wages"]) > 0;
-      const proposal = historicalPositiveEps
-        ? "Eligible candidate - confirm against official EPS membership records"
-        : "Unresolved - zero historical EPS is not proof of non-membership";
+      const higherWageCandidate = historicalPositiveEps && whole(reference["EPS Wages"]) > companySettings.standard_eps_wage_ceiling;
+      const conflictingMembership = historicalPositiveEps && storedSettings?.eps_membership_status === "not_eligible";
+      const group = !employee || matches.length !== 1 || (referenceCounts.get(reference.uan) || 0) > 1 || conflictingMembership
+        ? "conflict"
+        : higherWageCandidate ? "higher_wage" : historicalPositiveEps ? "standard" : "zero";
+      const proposal = higherWageCandidate
+        ? "Historical EPS wages exceed the configured standard ceiling. Confirm membership and supporting higher-wage pension authorization individually."
+        : historicalPositiveEps
+          ? "Historical positive EPS is evidence of prior participation. Confirm current membership against official EPS records."
+          : "Historical zero EPS is not proof of non-membership. Confirm the current status against official EPS records.";
       let calculation: ReturnType<typeof calculateStatutoryContributions> | null = null;
       if (storedSettings) calculation = calculateStatutoryContributions({ eligiblePfSalary: whole(reference["EPF Wages"]), employeeStatutorySettings: storedSettings, companyStatutorySettings: companySettings, payrollPeriod: period, ncpDays: whole(reference["NCP Days"]) });
       const discrepancies: string[] = [];
-      if (!reference.uan || !/^\d{12}$/.test(reference.uan)) discrepancies.push("Invalid or missing 12-digit UAN in reference workbook");
-      if (!matches.length) discrepancies.push("No Kairo employee matched this UAN");
-      if (matches.length > 1) discrepancies.push("Duplicate UAN exists in Kairo");
-      if ((referenceCounts.get(reference.uan) || 0) > 1) discrepancies.push("Duplicate UAN exists in reference workbook");
-      if (!storedSettings || storedSettings.eps_membership_status === "unverified") discrepancies.push("EPS membership requires administrator verification");
-      if (historicalPositiveEps && storedSettings && storedSettings.eps_membership_status !== "eligible") discrepancies.push("Positive historical EPS conflicts with current membership status");
-      if (!historicalPositiveEps && storedSettings?.eps_membership_status === "eligible") discrepancies.push("Zero historical EPS requires review against the verified eligible status");
+      const findings: Array<{ severity: "blocking" | "warning" | "information"; category: "configuration" | "calculation" | "historical_difference" | "statutory_ceiling"; message: string }> = [];
+      const add = (severity: "blocking" | "warning" | "information", category: "configuration" | "calculation" | "historical_difference" | "statutory_ceiling", message: string) => { findings.push({ severity, category, message }); discrepancies.push(message); };
+      if (!reference.uan || !/^\d{12}$/.test(reference.uan)) add("blocking", "configuration", "Invalid or missing 12-digit UAN in reference workbook");
+      if (!matches.length) add("blocking", "configuration", "No Kairo employee matched this UAN");
+      if (matches.length > 1) add("blocking", "configuration", "Duplicate UAN exists in Kairo");
+      if ((referenceCounts.get(reference.uan) || 0) > 1) add("blocking", "configuration", "Duplicate UAN exists in reference workbook");
+      if (!storedSettings || storedSettings.eps_membership_status === "unverified") add("blocking", "configuration", "EPS membership requires administrator verification against official records");
+      if (conflictingMembership) add("blocking", "configuration", "Positive historical EPS conflicts with the current verified non-member status");
+      if (!historicalPositiveEps && storedSettings?.eps_membership_status === "eligible") add("information", "historical_difference", "The workbook has zero historical EPS, but this alone does not invalidate the verified eligible status");
+      if (higherWageCandidate && (storedSettings?.pension_higher_wages !== "approved" || storedSettings.eps_wage_treatment !== "approved_higher_wage")) add("blocking", "configuration", "Higher-wage pension authorization requires individual review and supporting evidence");
       if (calculation) {
+        for (const error of calculation.validationErrors) add("blocking", "calculation", error);
         const comparisons: Array<[string, number, number]> = [
-          ["EPF wages", calculation.epfWages, whole(reference["EPF Wages"])], ["EPS wages", calculation.epsWages, whole(reference["EPS Wages"])], ["EDLI wages", calculation.edliWages, whole(reference["EDLI Wages"])],
+          ["EPF wages", calculation.epfWages, whole(reference["EPF Wages"])], ["EPS wages", calculation.epsWages, whole(reference["EPS Wages"])],
           ["Employee PF", calculation.employeePfContribution, whole(reference["Employee EPF"])], ["Employer EPS", calculation.employerEpsContribution, whole(reference["Employer EPS"])], ["Employer PF", calculation.employerPfContribution, whole(reference["Employer EPF"])],
         ];
-        for (const [label, actual, expected] of comparisons) if (actual !== expected) discrepancies.push(`${label}: Kairo ${actual}, reference ${expected}`);
+        for (const [label, actual, expected] of comparisons) if (actual !== expected) add("warning", "historical_difference", `${label}: Kairo calculates ${actual}; the historical workbook reports ${expected}. Review the effective configuration rather than forcing a match.`);
+        const referenceEdli = whole(reference["EDLI Wages"]);
+        if (calculation.edliWages !== referenceEdli) {
+          const ceilingDriven = companySettings.edli_wage_mode === "capped" && calculation.edliWages === Math.min(calculation.epfWages, companySettings.standard_edli_wage_ceiling);
+          add("information", ceilingDriven ? "statutory_ceiling" : "historical_difference", ceilingDriven
+            ? `EDLI wage difference is ceiling-driven: Kairo applies the configured ₹${companySettings.standard_edli_wage_ceiling} ceiling (₹${calculation.edliWages}); the historical workbook reports ₹${referenceEdli}. This is not classified as an engine error.`
+            : `EDLI wages: Kairo calculates ${calculation.edliWages}; the historical workbook reports ${referenceEdli}. Review the effective filing configuration.`);
+        }
       }
       return {
         referenceName: reference.memberName,
@@ -86,13 +104,19 @@ export async function POST(request: Request) {
         historicalEps: historicalPositiveEps ? "positive" : "zero",
         currentMembershipStatus: storedSettings?.eps_membership_status || "unverified",
         currentTreatment: storedSettings?.eps_wage_treatment || "standard",
+        group,
+        higherWageCandidate,
         proposal,
+        proposedSettings: { epsMembershipStatus: historicalPositiveEps ? "eligible" : "unverified", pensionHigherWages: higherWageCandidate ? "pending_verification" : "not_applicable", epsWageTreatment: higherWageCandidate ? "approved_higher_wage" : "standard", effectiveFrom: period, verificationSource: `Contribution history: ${file.name} (requires confirmation against official membership records)`, authorizationReason: `Draft from ${payrollMonth} EPFO reconciliation; official EPS membership records reviewed and status confirmed.` },
+        currentSettings: storedSettings ? { epfApplicable: storedSettings.epf_applicable, epsMembershipStatus: storedSettings.eps_membership_status, pensionHigherWages: storedSettings.pension_higher_wages, epfWageOverride: storedSettings.epf_wage_override, epsWageTreatment: storedSettings.eps_wage_treatment, verificationSource: storedSettings.verification_source || null, verifiedOn: storedSettings.verified_on || null } : null,
+        findings,
         discrepancies,
         reference: { grossWages: whole(reference["Gross Wages"]), epfWages: whole(reference["EPF Wages"]), epsWages: whole(reference["EPS Wages"]), edliWages: whole(reference["EDLI Wages"]), employeePf: whole(reference["Employee EPF"]), employerEps: whole(reference["Employer EPS"]), employerPf: whole(reference["Employer EPF"]), ncpDays: whole(reference["NCP Days"]) },
       };
     });
     const totals = report.reduce((sum, row) => ({ employeePf: sum.employeePf + row.reference.employeePf, employerEps: sum.employerEps + row.reference.employerEps, employerPf: sum.employerPf + row.reference.employerPf, positiveEps: sum.positiveEps + (row.historicalEps === "positive" ? 1 : 0) }), { employeePf: 0, employerEps: 0, employerPf: 0, positiveEps: 0 });
-    return Response.json({ dryRun: true, payrollMonth, summary: { employees: report.length, positiveEpsEmployees: totals.positiveEps, zeroEpsEmployees: report.length - totals.positiveEps, employeePf: totals.employeePf, employerEps: totals.employerEps, employerPf: totals.employerPf, totalEmployerContribution: totals.employerEps + totals.employerPf, combinedContribution: totals.employeePf + totals.employerEps + totals.employerPf, matched: report.filter((row) => row.matchStatus === "matched").length, unmatched: report.filter((row) => row.matchStatus === "unmatched").length, duplicateReferenceCount, duplicateDatabaseCount }, report });
+    const readiness = { verifiedMembers: report.filter((row) => row.currentMembershipStatus === "eligible").length, verifiedNonMembers: report.filter((row) => row.currentMembershipStatus === "not_eligible").length, unverified: report.filter((row) => row.currentMembershipStatus === "unverified").length, higherWagePending: report.filter((row) => row.higherWageCandidate && row.findings.some((finding) => finding.message.includes("Higher-wage pension authorization"))).length, blockingIssues: report.reduce((sum, row) => sum + row.findings.filter((finding) => finding.severity === "blocking").length, 0), informationalDifferences: report.reduce((sum, row) => sum + row.findings.filter((finding) => finding.severity !== "blocking").length, 0) };
+    return Response.json({ dryRun: true, payrollMonth, sourceFileName: file.name, summary: { employees: report.length, positiveEpsEmployees: totals.positiveEps, zeroEpsEmployees: report.length - totals.positiveEps, employeePf: totals.employeePf, employerEps: totals.employerEps, employerPf: totals.employerPf, totalEmployerContribution: totals.employerEps + totals.employerPf, combinedContribution: totals.employeePf + totals.employerEps + totals.employerPf, matched: report.filter((row) => row.matchStatus === "matched").length, unmatched: report.filter((row) => row.matchStatus === "unmatched").length, duplicateReferenceCount, duplicateDatabaseCount, groups: { standard: report.filter((row) => row.group === "standard").length, zero: report.filter((row) => row.group === "zero").length, higherWage: report.filter((row) => row.group === "higher_wage").length, conflict: report.filter((row) => row.group === "conflict").length } }, readiness: { ...readiness, readyForReprocessing: readiness.blockingIssues === 0 }, report });
   } catch (cause) {
     const message = cause instanceof Error ? cause.message : "Unable to reconcile EPFO membership";
     return Response.json({ error: message }, { status: message === "Unauthorized" ? 401 : 400 });
