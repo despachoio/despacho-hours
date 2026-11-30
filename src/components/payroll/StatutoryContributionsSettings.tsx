@@ -22,6 +22,7 @@ type Props = {
   history: HistoryRow[];
   employees: Employee[];
   onSave: (payload: Record<string, unknown>) => Promise<boolean>;
+  onSaveEmployee: (payload: Record<string, unknown>) => Promise<void>;
   initialEmployeeId?: string;
 };
 
@@ -63,7 +64,7 @@ function NumberField({ label, value, onChange, suffix, helper }: { label: string
   return <label className="text-sm font-bold text-slate-700">{label}<span className="relative block"><input type="number" min="0" step="0.01" value={value} onChange={(event) => onChange(Number(event.target.value))} className={`${fieldClass} pr-12`} /><span className="absolute right-4 top-1/2 mt-1 -translate-y-1/2 text-sm font-bold text-slate-400">{suffix}</span></span><span className="mt-2 block text-xs font-medium leading-5 text-slate-500">{helper}</span></label>;
 }
 
-export default function StatutoryContributionsSettings({ settings, employeeSettings, history, employees, onSave, initialEmployeeId }: Props) {
+export default function StatutoryContributionsSettings({ settings, employeeSettings, history, employees, onSave, onSaveEmployee, initialEmployeeId }: Props) {
   const current = settings.find((item) => item.effective_from <= localDate() && (!item.effective_to || item.effective_to >= localDate())) || settings[0] || DEFAULT_STATUTORY_SETTINGS;
   const [company, setCompany] = useState<CompanyStatutorySettings>(() => ({ ...DEFAULT_STATUTORY_SETTINGS, ...current, effective_from: localDate(), effective_to: null }));
   const [changeReason, setChangeReason] = useState("");
@@ -81,6 +82,10 @@ export default function StatutoryContributionsSettings({ settings, employeeSetti
   const [reconciliationError, setReconciliationError] = useState("");
   const [reviewRow, setReviewRow] = useState<ReconciliationRow | null>(null);
   const [individualOfficialConfirmed, setIndividualOfficialConfirmed] = useState(false);
+  const [employeeSaveBusy, setEmployeeSaveBusy] = useState(false);
+  const [employeeSaveError, setEmployeeSaveError] = useState("");
+  const [employeeSaveMessage, setEmployeeSaveMessage] = useState("");
+  const [employeeFieldErrors, setEmployeeFieldErrors] = useState<Record<string, string>>({});
   const [bulkGroup, setBulkGroup] = useState<"standard" | "zero">("standard");
   const [bulkSelected, setBulkSelected] = useState<string[]>([]);
   const [bulkStatus, setBulkStatus] = useState<"eligible" | "not_eligible">("eligible");
@@ -107,6 +112,7 @@ export default function StatutoryContributionsSettings({ settings, employeeSetti
     setEmployeeId(id);
     setReviewRow(null);
     setIndividualOfficialConfirmed(false);
+    setEmployeeSaveError(""); setEmployeeSaveMessage(""); setEmployeeFieldErrors({});
     const existing = employeeSettings.find((item) => item.employee_id === id && (!item.effective_to || item.effective_to >= localDate()));
     setEmployee(existing ? { ...existing } : { ...DEFAULT_EMPLOYEE_STATUTORY_SETTINGS, employee_id: id });
   }, [employeeSettings]);
@@ -126,26 +132,42 @@ export default function StatutoryContributionsSettings({ settings, employeeSetti
   }
 
   async function saveEmployee() {
-    if (!employeeId) return;
-    if (employee.eps_membership_status !== "unverified" && (!employee.verification_source?.trim() || !employee.verified_on)) {
-      window.alert("Enter the official verification source and verification date before confirming EPS membership.");
+    if (employeeSaveBusy) return;
+    const errors: Record<string, string> = {};
+    if (!employeeId) errors.employeeId = "Select an employee.";
+    if (reviewRow && employee.eps_membership_status === "unverified") errors.membership = "Select Eligible or Not Eligible after reviewing official records.";
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(employeeEffectiveFrom)) errors.effectiveFrom = "Select a valid effective date.";
+    if (!employeeReason.trim()) errors.authorizationReason = "Enter an authorization reason.";
+    if (employee.eps_membership_status !== "unverified") {
+      if (!employee.verification_source?.trim()) errors.verificationSource = "Enter the official verification source.";
+      if (!employee.verified_on || !/^\d{4}-\d{2}-\d{2}$/.test(employee.verified_on)) errors.verifiedOn = "Select a valid verification date.";
+      else if (employee.verified_on > localDate()) errors.verifiedOn = "Verification date cannot be in the future.";
+      if (reviewRow && !individualOfficialConfirmed) errors.officialConfirmation = "Confirm that official EPS membership records were reviewed.";
+    }
+    if (employee.eps_wage_treatment === "approved_higher_wage" && employee.pension_higher_wages !== "approved") errors.higherWage = "Higher-wage pension authorization must be verified before applying this wage treatment.";
+    setEmployeeFieldErrors(errors); setEmployeeSaveMessage("");
+    if (Object.keys(errors).length) {
+      setEmployeeSaveError(Object.values(errors)[0]);
+      window.setTimeout(() => document.querySelector<HTMLElement>("[data-employee-error='true']")?.scrollIntoView({ behavior: "smooth", block: "center" }), 0);
       return;
     }
-    if (employee.eps_wage_treatment === "approved_higher_wage" && employee.pension_higher_wages !== "approved") {
-      window.alert("Higher-wage EPS treatment requires individual supporting authorization and an Approved pension-on-higher-wages status.");
-      return;
-    }
-    if (reviewRow && employee.eps_membership_status !== "unverified" && !individualOfficialConfirmed) {
-      window.alert("Confirm that official EPS membership records were reviewed before saving this reconciliation-assisted verification.");
-      return;
-    }
-    if (!window.confirm("Save this effective-dated employee statutory authorization?")) return;
-    const saved = await onSave({ action: "save_employee_statutory_settings", ...employee, employeeId, effectiveFrom: employeeEffectiveFrom, overrideReason: employeeReason, verificationSource: employee.verification_source || null, verifiedOn: employee.verified_on || null });
-    if (saved && reconciliationFile) await runReconciliation();
+    setEmployeeSaveBusy(true); setEmployeeSaveError("");
+    try {
+      await onSaveEmployee({ action: "save_employee_statutory_settings", ...employee, employeeId, effectiveFrom: employeeEffectiveFrom, overrideReason: employeeReason, verificationSource: employee.verification_source || null, verifiedOn: employee.verified_on || null });
+      setEmployeeSaveMessage("Employee statutory settings saved successfully.");
+      setEmployeeFieldErrors({});
+      if (reconciliationFile) {
+        const refreshed = await runReconciliation();
+        const updated = refreshed?.report.find((row) => row.employeeId === employeeId) || null;
+        if (updated) setReviewRow(updated);
+      }
+    } catch (cause) {
+      setEmployeeSaveError(cause instanceof Error ? cause.message : "Unable to save employee settings. Please try again.");
+    } finally { setEmployeeSaveBusy(false); }
   }
 
-  async function runReconciliation() {
-    if (!reconciliationFile) { setReconciliationError("Select the official EPFO XLSX workbook."); return; }
+  async function runReconciliation(): Promise<ReconciliationResult | null> {
+    if (!reconciliationFile) { setReconciliationError("Select the official EPFO XLSX workbook."); return null; }
     setReconciliationBusy(true); setReconciliationError(""); setReconciliation(null);
     try {
       const result = await reconcileStatutoryWorkbook<ReconciliationResult>(reconciliationFile, reconciliationMonth);
@@ -154,8 +176,9 @@ export default function StatutoryContributionsSettings({ settings, employeeSetti
       setBulkEffectiveFrom(`${result.payrollMonth}-01`);
       setBulkReason(`EPS membership confirmed after official-record review and ${result.payrollMonth} EPFO contribution-history reconciliation.`);
       setBulkSelected([]); setBulkOfficialConfirmed(false); setBulkConfirming(false);
+      return result;
     }
-    catch (cause) { setReconciliationError(cause instanceof Error ? cause.message : "Unable to reconcile the workbook"); }
+    catch (cause) { setReconciliationError(cause instanceof Error ? cause.message : "Unable to reconcile the workbook"); return null; }
     finally { setReconciliationBusy(false); }
   }
 
@@ -183,6 +206,9 @@ export default function StatutoryContributionsSettings({ settings, employeeSetti
     finally { setBulkBusy(false); }
   }
 
+  const employeeFieldClass = (key: string) => `${fieldClass} ${employeeFieldErrors[key] ? "border-red-500 focus:border-red-500 focus:ring-red-100" : ""}`;
+  const employeeError = (key: string) => employeeFieldErrors[key] ? <span className="mt-1 block text-xs font-semibold text-red-700">{employeeFieldErrors[key]}</span> : null;
+
   return <div className="space-y-5">
     <section className="rounded-3xl bg-gradient-to-r from-[#0F172A] via-[#172554] to-[var(--kairo-primary)] p-7 text-white shadow-xl">
       <p className="text-xs font-bold uppercase tracking-[.2em] text-cyan-200">Payroll Settings</p><h2 className="mt-2 text-2xl font-bold">Statutory Contributions</h2><p className="mt-2 max-w-3xl text-sm leading-6 text-blue-100">Effective-dated EPF, EPS and EDLI controls. Payroll stores the resolved settings and result with every employee snapshot.</p>
@@ -204,10 +230,25 @@ export default function StatutoryContributionsSettings({ settings, employeeSetti
 
     <Card id="employee-statutory-settings" eyebrow="Employee authorizations" title="Employee Eligibility and Overrides" description="Every change requires an effective date and reason. Existing unknown membership remains unverified until Finance confirms it.">
       {reviewRow ? <div className="mb-6 space-y-4 rounded-2xl border border-blue-200 bg-blue-50/40 p-5"><div className="flex flex-wrap items-start justify-between gap-3"><div><p className="text-xs font-bold uppercase tracking-[.16em] text-[var(--kairo-primary)]">Reconciliation-assisted review</p><h4 className="mt-1 text-lg font-bold text-slate-950">{reviewRow.employeeCode} · {reviewRow.kairoName}</h4><p className="mt-1 text-sm text-slate-600">{reviewRow.proposal}</p></div>{reviewRow.higherWageCandidate ? <span className="rounded-full border border-amber-300 bg-amber-100 px-3 py-1 text-xs font-bold text-amber-900">Individual authorization required</span> : null}</div><div className="grid gap-3 sm:grid-cols-2 xl:grid-cols-6">{[["EPF Wages", reviewRow.reference.epfWages], ["EPS Wages", reviewRow.reference.epsWages], ["EDLI Wages", reviewRow.reference.edliWages], ["Employee EPF", reviewRow.reference.employeePf], ["Employer EPS", reviewRow.reference.employerEps], ["Employer EPF", reviewRow.reference.employerPf]].map(([label, value]) => <div key={String(label)} className="rounded-xl border border-blue-100 bg-white p-3"><p className="text-[10px] font-bold uppercase tracking-wide text-slate-500">Historical {label}</p><p className="mt-1 font-bold text-[var(--kairo-primary)]">{money(Number(value))}</p></div>)}</div><div className="grid gap-4 lg:grid-cols-2"><div className="rounded-xl border border-slate-200 bg-white p-4"><p className="text-xs font-bold uppercase tracking-wide text-slate-500">Current verified Kairo settings</p><dl className="mt-3 grid grid-cols-2 gap-2 text-sm"><dt className="text-slate-500">EPF applicable</dt><dd className="font-bold">{reviewRow.currentSettings ? reviewRow.currentSettings.epfApplicable ? "Yes" : "No" : "No saved setting"}</dd><dt className="text-slate-500">Membership</dt><dd className="font-bold capitalize">{reviewRow.currentSettings?.epsMembershipStatus.replaceAll("_", " ") || "No saved setting"}</dd><dt className="text-slate-500">EPS treatment</dt><dd className="font-bold capitalize">{reviewRow.currentSettings?.epsWageTreatment.replaceAll("_", " ") || "—"}</dd><dt className="text-slate-500">Higher wage</dt><dd className="font-bold capitalize">{reviewRow.currentSettings?.pensionHigherWages.replaceAll("_", " ") || "—"}</dd><dt className="text-slate-500">EPF wage override</dt><dd className="font-bold">{reviewRow.currentSettings?.epfWageOverride ? money(reviewRow.currentSettings.epfWageOverride) : "Company default"}</dd><dt className="text-slate-500">Verification</dt><dd className="font-bold">{reviewRow.currentSettings?.verificationSource || "Not recorded"}{reviewRow.currentSettings?.verifiedOn ? ` · ${reviewRow.currentSettings.verifiedOn}` : ""}</dd></dl></div><div className="rounded-xl border border-violet-200 bg-violet-50 p-4"><p className="text-xs font-bold uppercase tracking-wide text-violet-700">Proposed draft — not verified or saved</p><dl className="mt-3 grid grid-cols-2 gap-2 text-sm"><dt className="text-slate-500">Membership</dt><dd className="font-bold capitalize">{reviewRow.proposedSettings.epsMembershipStatus.replaceAll("_", " ")}</dd><dt className="text-slate-500">EPS treatment</dt><dd className="font-bold capitalize">{reviewRow.proposedSettings.epsWageTreatment.replaceAll("_", " ")}</dd><dt className="text-slate-500">Higher wage</dt><dd className="font-bold capitalize">{reviewRow.proposedSettings.pensionHigherWages.replaceAll("_", " ")}</dd><dt className="text-slate-500">Suggested effective date</dt><dd className="font-bold">{reviewRow.proposedSettings.effectiveFrom}</dd><dt className="text-slate-500">Source draft</dt><dd className="font-bold">{reviewRow.proposedSettings.verificationSource}</dd><dt className="text-slate-500">Why proposed</dt><dd className="font-bold">Contribution-history pattern; official-record confirmation required</dd></dl></div></div></div> : null}
-      <div className="grid gap-4 md:grid-cols-2 xl:grid-cols-3"><label className="text-sm font-bold text-slate-700">Employee<select value={employeeId} onChange={(event) => chooseEmployee(event.target.value)} className={fieldClass}><option value="">Select employee</option>{employees.map((item) => <option key={item.id} value={item.id}>{item.employee_code} · {item.name}</option>)}</select></label><label className="text-sm font-bold text-slate-700">EPS Membership<select value={employee.eps_membership_status} onChange={(event) => setEmployee({ ...employee, eps_membership_status: event.target.value as EpsMembershipStatus, verification_source: event.target.value === "unverified" ? null : employee.verification_source, verified_on: event.target.value === "unverified" ? null : employee.verified_on })} className={fieldClass}><option value="unverified">Unverified</option><option value="eligible">Eligible</option><option value="not_eligible">Not Eligible</option></select></label><label className="text-sm font-bold text-slate-700">Pension on Higher Wages<select value={employee.pension_higher_wages} onChange={(event) => setEmployee({ ...employee, pension_higher_wages: event.target.value as EmployeeStatutorySettings["pension_higher_wages"] })} className={fieldClass}><option value="pending_verification">Pending Verification</option><option value="approved">Approved</option><option value="not_applicable">Not Applicable</option></select></label><Toggle label="EPF Applicable" checked={employee.epf_applicable} onChange={(value) => setEmployee({ ...employee, epf_applicable: value })} helper="Employee-specific EPF applicability."/><NumberField label="Custom Approved EPF Ceiling" value={employee.epf_wage_override || 0} onChange={(value) => setEmployee({ ...employee, epf_wage_override: value || null })} suffix="₹" helper="Enter zero to use company default."/><label className="text-sm font-bold text-slate-700">EPS Wage Treatment<select value={employee.eps_wage_treatment} onChange={(event) => setEmployee({ ...employee, eps_wage_treatment: event.target.value as EmployeeStatutorySettings["eps_wage_treatment"] })} className={fieldClass}><option value="standard">Standard</option><option value="approved_higher_wage">Approved Higher Wage</option><option value="filing_specific">Filing-Specific Override</option></select></label><label className="text-sm font-bold text-slate-700">Effective From<input type="date" value={employeeEffectiveFrom} onChange={(event) => setEmployeeEffectiveFrom(event.target.value)} className={fieldClass}/></label><label className="text-sm font-bold text-slate-700">Verification Source<input value={employee.verification_source || ""} disabled={employee.eps_membership_status === "unverified"} onChange={(event) => setEmployee({ ...employee, verification_source: event.target.value })} className={fieldClass} placeholder="EPFO member record / approved filing"/></label><label className="text-sm font-bold text-slate-700">Verified On<input type="date" value={employee.verified_on || ""} disabled={employee.eps_membership_status === "unverified"} onChange={(event) => setEmployee({ ...employee, verified_on: event.target.value })} className={fieldClass}/></label><label className="text-sm font-bold text-slate-700 md:col-span-2 xl:col-span-3">Authorization Reason<input value={employeeReason} onChange={(event) => setEmployeeReason(event.target.value)} className={fieldClass}/></label></div>{reviewRow && employee.eps_membership_status !== "unverified" ? <label className="mt-5 flex items-start gap-3 rounded-xl border border-amber-200 bg-amber-50 p-4 text-sm font-semibold text-amber-950"><input type="checkbox" checked={individualOfficialConfirmed} onChange={(event) => setIndividualOfficialConfirmed(event.target.checked)} className="mt-0.5 size-5 accent-amber-700"/><span>I confirm that official EPS membership records were reviewed for this employee; the workbook is contribution history only.</span></label> : null}<div className="mt-5"><KairoButton type="button" disabled={!employeeId || Boolean(reviewRow && employee.eps_membership_status !== "unverified" && !individualOfficialConfirmed)} onClick={() => void saveEmployee()}>Save Employee Settings</KairoButton></div>
+      {employeeSaveError ? <p role="alert" className="mb-5 rounded-xl border border-red-200 bg-red-50 px-4 py-3 text-sm font-semibold text-red-800">{employeeSaveError}</p> : null}
+      {employeeSaveMessage ? <div className="mb-5 flex flex-wrap items-center justify-between gap-3 rounded-xl border border-emerald-200 bg-emerald-50 px-4 py-3 text-sm font-semibold text-emerald-800"><span>{employeeSaveMessage}</span>{reconciliation ? <button type="button" onClick={() => document.getElementById("epfo-reconciliation")?.scrollIntoView({ behavior: "smooth", block: "start" })} className="rounded-lg bg-emerald-700 px-3 py-2 text-xs font-bold text-white">Back to Reconciliation</button> : null}</div> : null}
+      <div className="grid gap-4 md:grid-cols-2 xl:grid-cols-3">
+        <label data-employee-error={employeeFieldErrors.employeeId ? "true" : undefined} className="text-sm font-bold text-slate-700">Employee<select value={employeeId} onChange={(event) => chooseEmployee(event.target.value)} className={employeeFieldClass("employeeId")}><option value="">Select employee</option>{employees.map((item) => <option key={item.id} value={item.id}>{item.employee_code} · {item.name}</option>)}</select>{employeeError("employeeId")}</label>
+        <label data-employee-error={employeeFieldErrors.membership ? "true" : undefined} className="text-sm font-bold text-slate-700">EPS Membership<select value={employee.eps_membership_status} onChange={(event) => { setEmployee({ ...employee, eps_membership_status: event.target.value as EpsMembershipStatus, verification_source: event.target.value === "unverified" ? null : employee.verification_source, verified_on: event.target.value === "unverified" ? null : employee.verified_on }); setEmployeeFieldErrors((current) => ({ ...current, membership: "" })); }} className={employeeFieldClass("membership")}><option value="unverified">Unverified</option><option value="eligible">Eligible</option><option value="not_eligible">Not Eligible</option></select>{employeeError("membership")}</label>
+        <label data-employee-error={employeeFieldErrors.higherWage ? "true" : undefined} className="text-sm font-bold text-slate-700">Pension on Higher Wages<select value={employee.pension_higher_wages} onChange={(event) => setEmployee({ ...employee, pension_higher_wages: event.target.value as EmployeeStatutorySettings["pension_higher_wages"] })} className={employeeFieldClass("higherWage")}><option value="pending_verification">Pending Verification</option><option value="approved">Approved</option><option value="not_applicable">Not Applicable</option></select>{employeeError("higherWage")}</label>
+        <Toggle label="EPF Applicable" checked={employee.epf_applicable} onChange={(value) => setEmployee({ ...employee, epf_applicable: value })} helper="Employee-specific EPF applicability."/>
+        <NumberField label="Custom Approved EPF Ceiling" value={employee.epf_wage_override || 0} onChange={(value) => setEmployee({ ...employee, epf_wage_override: value || null })} suffix="₹" helper="Enter zero to use company default."/>
+        <label data-employee-error={employeeFieldErrors.higherWage ? "true" : undefined} className="text-sm font-bold text-slate-700">EPS Wage Treatment<select value={employee.eps_wage_treatment} onChange={(event) => setEmployee({ ...employee, eps_wage_treatment: event.target.value as EmployeeStatutorySettings["eps_wage_treatment"] })} className={employeeFieldClass("higherWage")}><option value="standard">Standard</option><option value="approved_higher_wage">Approved Higher Wage</option><option value="filing_specific">Filing-Specific Override</option></select><span className="mt-1 block text-xs font-medium text-slate-500">Approved Higher Wage requires individual pension authorization.</span></label>
+        <label data-employee-error={employeeFieldErrors.effectiveFrom ? "true" : undefined} className="text-sm font-bold text-slate-700">Effective From<input type="date" value={employeeEffectiveFrom} onChange={(event) => setEmployeeEffectiveFrom(event.target.value)} className={employeeFieldClass("effectiveFrom")}/>{employeeError("effectiveFrom")}</label>
+        <label data-employee-error={employeeFieldErrors.verificationSource ? "true" : undefined} className="text-sm font-bold text-slate-700">Verification Source<input value={employee.verification_source || ""} disabled={employee.eps_membership_status === "unverified"} onChange={(event) => setEmployee({ ...employee, verification_source: event.target.value })} className={employeeFieldClass("verificationSource")} placeholder="Official EPS member record / authorization"/>{employeeError("verificationSource")}</label>
+        <label data-employee-error={employeeFieldErrors.verifiedOn ? "true" : undefined} className="text-sm font-bold text-slate-700">Verified On<input type="date" value={employee.verified_on || ""} disabled={employee.eps_membership_status === "unverified"} onChange={(event) => setEmployee({ ...employee, verified_on: event.target.value })} className={employeeFieldClass("verifiedOn")}/>{employeeError("verifiedOn")}</label>
+        <label data-employee-error={employeeFieldErrors.authorizationReason ? "true" : undefined} className="text-sm font-bold text-slate-700 md:col-span-2 xl:col-span-3">Authorization Reason<input value={employeeReason} onChange={(event) => setEmployeeReason(event.target.value)} className={employeeFieldClass("authorizationReason")}/>{employeeError("authorizationReason")}</label>
+      </div>
+      {reviewRow && employee.eps_membership_status !== "unverified" ? <label data-employee-error={employeeFieldErrors.officialConfirmation ? "true" : undefined} className={`mt-5 flex items-start gap-3 rounded-xl border p-4 text-sm font-semibold ${employeeFieldErrors.officialConfirmation ? "border-red-400 bg-red-50 text-red-900" : "border-amber-200 bg-amber-50 text-amber-950"}`}><input type="checkbox" checked={individualOfficialConfirmed} onChange={(event) => { setIndividualOfficialConfirmed(event.target.checked); setEmployeeFieldErrors((current) => ({ ...current, officialConfirmation: "" })); }} className="mt-0.5 size-5 accent-amber-700"/><span>I confirm that official EPS membership records were reviewed for this employee; the workbook is contribution history only.{employeeError("officialConfirmation")}</span></label> : null}
+      <div className="mt-5 flex items-center gap-3"><KairoButton type="button" disabled={employeeSaveBusy} onClick={() => void saveEmployee()}>{employeeSaveBusy ? <span className="inline-flex items-center gap-2"><span className="size-4 animate-spin rounded-full border-2 border-white/40 border-t-white"/>Saving Employee Settings...</span> : "Save Employee Settings"}</KairoButton>{reviewRow && !individualOfficialConfirmed ? <span className="text-xs font-semibold text-amber-800">Official-record confirmation is required before a verified status can be saved.</span> : null}</div>
     </Card>
 
-    <Card eyebrow="Secure dry run" title="EPFO Workbook Reconciliation" description="Compare an official monthly EPFO XLSX with Kairo by UAN. The file is processed in memory, is not stored, never changes employee settings, and the report does not expose UANs.">
+    <Card id="epfo-reconciliation" eyebrow="Secure dry run" title="EPFO Workbook Reconciliation" description="Compare an official monthly EPFO XLSX with Kairo by UAN. The file is processed in memory, is not stored, never changes employee settings, and the report does not expose UANs.">
       <div className="grid gap-4 md:grid-cols-[220px_minmax(0,1fr)_auto]"><label className="text-sm font-bold text-slate-700">Payroll Wage Month<input type="month" value={reconciliationMonth} onChange={(event) => setReconciliationMonth(event.target.value)} className={fieldClass}/></label><label className="text-sm font-bold text-slate-700">Official EPFO XLSX<input ref={reconciliationInput} type="file" accept=".xlsx,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet" onChange={(event) => setReconciliationFile(event.target.files?.[0] || null)} className={`${fieldClass} file:mr-3 file:rounded-lg file:border-0 file:bg-blue-50 file:px-3 file:py-2 file:font-bold file:text-[var(--kairo-primary)]`}/></label><div className="flex items-end"><KairoButton type="button" disabled={reconciliationBusy || !reconciliationMonth} onClick={() => void runReconciliation()}>{reconciliationBusy ? "Reconciling…" : "Run Dry-Run Reconciliation"}</KairoButton></div></div>
       {reconciliationError ? <p className="mt-4 rounded-xl border border-red-200 bg-red-50 px-4 py-3 text-sm font-semibold text-red-800">{reconciliationError}</p> : null}
       {reconciliation ? <div className="mt-6 space-y-5">

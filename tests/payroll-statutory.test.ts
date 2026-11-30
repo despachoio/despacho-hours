@@ -83,6 +83,7 @@ describe("statutory persistence and authorization contracts", () => {
   const processingUi = readFileSync("src/components/payroll/PayrollAdministration.tsx", "utf8");
   const reconciliationRoute = readFileSync("src/app/api/payroll/statutory/reconciliation/route.ts", "utf8");
   const payrollRoute = readFileSync("src/app/api/payroll/route.ts", "utf8");
+  const workspace = readFileSync("src/components/payroll/PayrollWorkspace.tsx", "utf8");
 
   it("enforces non-overlapping effective dates and admin-only RLS", () => {
     expect(migration).toContain("prevent_overlapping_statutory_settings");
@@ -146,11 +147,28 @@ describe("statutory persistence and authorization contracts", () => {
     expect(reconciliationRoute).toContain('group === "higher_wage"');
     expect(reconciliationRoute).toContain("This is not classified as an engine error");
     expect(reconciliationRoute).toContain('"statutory_ceiling"');
+    expect(reconciliationRoute).toContain('epsWageTreatment: "standard"');
   });
 
   it("reports payroll readiness using verified, unresolved, blocking, and informational counts", () => {
     for (const field of ["verifiedMembers", "verifiedNonMembers", "unverified", "higherWagePending", "blockingIssues", "informationalDifferences", "readyForReprocessing"]) expect(reconciliationRoute).toContain(field);
     expect(settingsUi).toContain("Payroll is not ready for reprocessing");
+  });
+
+  it("never silently ignores an employee statutory save attempt", () => {
+    expect(settingsUi).toContain("Saving Employee Settings...");
+    expect(settingsUi).toContain("Employee statutory settings saved successfully.");
+    expect(settingsUi).toContain("setEmployeeSaveError");
+    expect(settingsUi).toContain("data-employee-error");
+    expect(settingsUi).toContain("Back to Reconciliation");
+    expect(workspace).toContain("onSaveEmployee={async (payload)");
+  });
+
+  it("permits audited same-effective-date corrections without creating an overlapping record", () => {
+    expect(server).toContain('action: "updated"');
+    expect(server).toContain('action: "employee_statutory_settings_corrected"');
+    expect(server).toContain("No employee setting was changed.");
+    expect(server).not.toContain('throw new Error("Employee statutory settings already begin on this effective date.")');
   });
 });
 

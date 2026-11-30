@@ -107,7 +107,7 @@ export async function POST(request: Request) {
         group,
         higherWageCandidate,
         proposal,
-        proposedSettings: { epsMembershipStatus: historicalPositiveEps ? "eligible" : "unverified", pensionHigherWages: higherWageCandidate ? "pending_verification" : "not_applicable", epsWageTreatment: higherWageCandidate ? "approved_higher_wage" : "standard", effectiveFrom: period, verificationSource: `Contribution history: ${file.name} (requires confirmation against official membership records)`, authorizationReason: `Draft from ${payrollMonth} EPFO reconciliation; official EPS membership records reviewed and status confirmed.` },
+        proposedSettings: { epsMembershipStatus: historicalPositiveEps ? "eligible" : "unverified", pensionHigherWages: higherWageCandidate ? "pending_verification" : "not_applicable", epsWageTreatment: "standard", effectiveFrom: period, verificationSource: `Contribution history: ${file.name} (requires confirmation against official membership records)`, authorizationReason: `Draft from ${payrollMonth} EPFO reconciliation; official EPS membership records reviewed and status confirmed.` },
         currentSettings: storedSettings ? { epfApplicable: storedSettings.epf_applicable, epsMembershipStatus: storedSettings.eps_membership_status, pensionHigherWages: storedSettings.pension_higher_wages, epfWageOverride: storedSettings.epf_wage_override, epsWageTreatment: storedSettings.eps_wage_treatment, verificationSource: storedSettings.verification_source || null, verifiedOn: storedSettings.verified_on || null } : null,
         findings,
         discrepancies,

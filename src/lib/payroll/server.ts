@@ -598,13 +598,13 @@ export async function saveCompanyStatutorySettings(request: Request, input: Comp
   const actor = await payrollActor(request); payrollAdminOnly(actor.role);
   const values = statutoryCompanyValues(input);
   const finalized = await actor.admin.from("payroll_runs").select("id,payroll_month").in("status", ["approved", "locked", "published"]).gte("payroll_month", values.effective_from).limit(1).maybeSingle();
-  if (finalized.error) throw new Error(finalized.error.message);
+  if (finalized.error) throw new Error("Unable to validate finalized payroll for this effective date. Please try again.");
   if (finalized.data) throw new Error("Choose an effective date after finalized payroll. Historical payroll will not be recalculated.");
   const future = await actor.admin.from("payroll_statutory_settings").select("id").gt("effective_from", values.effective_from).limit(1).maybeSingle();
-  if (future.error) throw new Error(future.error.message);
+  if (future.error) throw new Error("Unable to validate future statutory authorizations. Please try again.");
   if (future.data) throw new Error("A later statutory configuration already exists. Choose an effective date after it.");
   const previous = await actor.admin.from("payroll_statutory_settings").select("*").lte("effective_from", values.effective_from).order("effective_from", { ascending: false }).limit(1).maybeSingle();
-  if (previous.error) throw new Error(previous.error.message);
+  if (previous.error) throw new Error("Unable to load the current company statutory configuration. Please try again.");
   if (previous.data?.effective_from === values.effective_from) throw new Error("A statutory configuration already begins on this effective date.");
   if (previous.data) {
     const closed = await actor.admin.from("payroll_statutory_settings").update({ effective_to: dateBefore(values.effective_from) }).eq("id", previous.data.id);
@@ -630,24 +630,49 @@ export async function saveEmployeeStatutorySettings(request: Request, input: Emp
   if (input.eps_membership_status !== "unverified" && (!verificationSource || !verifiedOn)) throw new Error("Verified EPS membership requires an official verification source and verification date.");
   if (input.eps_wage_treatment === "approved_higher_wage" && input.pension_higher_wages !== "approved") throw new Error("Higher-wage EPS treatment requires an individually approved pension-on-higher-wages authorization.");
   if (input.epf_wage_override != null && (!Number.isFinite(Number(input.epf_wage_override)) || Number(input.epf_wage_override) < 0)) throw new Error("Enter a valid custom EPF wage ceiling.");
-  const finalized = await actor.admin.from("payroll_entries").select("id").eq("employee_id", employeeId).in("status", ["approved", "locked", "published"]).gte("payroll_month", effectiveFrom).limit(1).maybeSingle();
-  if (finalized.error) throw new Error(finalized.error.message);
+  const finalized = await actor.admin.from("payroll_entries").select("id").eq("employee_id", employeeId).in("status", ["locked", "published"]).gte("payroll_month", effectiveFrom).limit(1).maybeSingle();
+  if (finalized.error) throw new Error("Unable to validate finalized payroll for this effective date. Please try again.");
   if (finalized.data) throw new Error("Choose an effective date after this employee's finalized payroll.");
   const future = await actor.admin.from("employee_statutory_settings").select("id").eq("employee_id", employeeId).gt("effective_from", effectiveFrom).limit(1).maybeSingle();
-  if (future.error) throw new Error(future.error.message);
-  if (future.data) throw new Error("A later employee statutory configuration already exists.");
+  if (future.error) throw new Error("Unable to validate future statutory authorizations. Please try again.");
   const previous = await actor.admin.from("employee_statutory_settings").select("*").eq("employee_id", employeeId).lte("effective_from", effectiveFrom).order("effective_from", { ascending: false }).limit(1).maybeSingle();
-  if (previous.error) throw new Error(previous.error.message);
-  if (previous.data?.effective_from === effectiveFrom) throw new Error("Employee statutory settings already begin on this effective date.");
+  if (previous.error) throw new Error("Unable to load the employee's current statutory authorization. Please try again.");
+  const values = { epf_applicable: input.epf_applicable, eps_membership_status: input.eps_membership_status, pension_higher_wages: input.pension_higher_wages, epf_wage_override: input.epf_wage_override, eps_wage_treatment: input.eps_wage_treatment, override_reason: reason, verification_source: input.eps_membership_status === "unverified" ? null : verificationSource, verified_on: input.eps_membership_status === "unverified" ? null : verifiedOn, verified_by: input.eps_membership_status === "unverified" ? null : actor.userId, authorized_by: actor.userId };
+  if (previous.data?.effective_from === effectiveFrom) {
+    const corrected = await actor.admin.from("employee_statutory_settings").update(values).eq("id", previous.data.id).select("*").single();
+    if (corrected.error) {
+      if (["23P01", "23505"].includes(corrected.error.code || "")) throw new Error("An authorization record already exists or overlaps this effective date. Review the employee's statutory history.");
+      throw new Error("Unable to save employee settings. Please try again.");
+    }
+    const history = await actor.admin.from("statutory_settings_history").insert({ setting_scope: "employee", setting_id: corrected.data.id, employee_id: employeeId, action: "updated", previous_value: previous.data, new_value: corrected.data, effective_from: effectiveFrom, reason, changed_by: actor.userId });
+    if (history.error) {
+      const rollback = await actor.admin.from("employee_statutory_settings").update({ epf_applicable: previous.data.epf_applicable, eps_membership_status: previous.data.eps_membership_status, pension_higher_wages: previous.data.pension_higher_wages, epf_wage_override: previous.data.epf_wage_override, eps_wage_treatment: previous.data.eps_wage_treatment, override_reason: previous.data.override_reason, verification_source: previous.data.verification_source, verified_on: previous.data.verified_on, verified_by: previous.data.verified_by, authorized_by: previous.data.authorized_by }).eq("id", previous.data.id);
+      if (rollback.error) throw new Error("The statutory correction could not be audited or safely rolled back. Stop payroll processing and contact an administrator.");
+      throw new Error("Unable to record the statutory audit history. No employee setting was changed.");
+    }
+    // statutory_settings_history is the authoritative audit record for this setting.
+    await audit(actor.admin, actor, { action: "employee_statutory_settings_corrected", reason, previous: previous.data, next: corrected.data }).catch(() => undefined);
+    return corrected.data;
+  }
+  if (future.data) throw new Error("A later employee statutory configuration already exists. Review the effective dates before adding a new authorization.");
   if (previous.data) {
     const closed = await actor.admin.from("employee_statutory_settings").update({ effective_to: dateBefore(effectiveFrom) }).eq("id", previous.data.id);
-    if (closed.error) throw new Error(closed.error.message);
+    if (closed.error) throw new Error("Unable to close the previous statutory authorization period. Please review its effective dates.");
   }
-  const inserted = await actor.admin.from("employee_statutory_settings").insert({ employee_id: employeeId, effective_from: effectiveFrom, effective_to: null, epf_applicable: input.epf_applicable, eps_membership_status: input.eps_membership_status, pension_higher_wages: input.pension_higher_wages, epf_wage_override: input.epf_wage_override, eps_wage_treatment: input.eps_wage_treatment, override_reason: reason, verification_source: input.eps_membership_status === "unverified" ? null : verificationSource, verified_on: input.eps_membership_status === "unverified" ? null : verifiedOn, verified_by: input.eps_membership_status === "unverified" ? null : actor.userId, authorized_by: actor.userId }).select("*").single();
-  if (inserted.error) throw new Error(inserted.error.message);
+  const inserted = await actor.admin.from("employee_statutory_settings").insert({ employee_id: employeeId, effective_from: effectiveFrom, effective_to: null, ...values }).select("*").single();
+  if (inserted.error) {
+    if (previous.data) await actor.admin.from("employee_statutory_settings").update({ effective_to: previous.data.effective_to }).eq("id", previous.data.id);
+    if (["23P01", "23505"].includes(inserted.error.code || "")) throw new Error("An authorization record already exists or overlaps this effective date. Review the employee's statutory history.");
+    throw new Error("Unable to save employee settings. Please try again.");
+  }
   const history = await actor.admin.from("statutory_settings_history").insert({ setting_scope: "employee", setting_id: inserted.data.id, employee_id: employeeId, action: "created", previous_value: previous.data || null, new_value: inserted.data, effective_from: effectiveFrom, reason, changed_by: actor.userId });
-  if (history.error) throw new Error(history.error.message);
-  await audit(actor.admin, actor, { action: "employee_statutory_settings_changed", reason, previous: previous.data, next: inserted.data });
+  if (history.error) {
+    const removed = await actor.admin.from("employee_statutory_settings").delete().eq("id", inserted.data.id);
+    const reopened = previous.data ? await actor.admin.from("employee_statutory_settings").update({ effective_to: previous.data.effective_to }).eq("id", previous.data.id) : { error: null };
+    if (removed.error || reopened.error) throw new Error("The statutory authorization could not be audited or safely rolled back. Stop payroll processing and contact an administrator.");
+    throw new Error("Unable to record the statutory audit history. No employee setting was changed.");
+  }
+  await audit(actor.admin, actor, { action: "employee_statutory_settings_changed", reason, previous: previous.data, next: inserted.data }).catch(() => undefined);
   return inserted.data;
 }
 
@@ -674,7 +699,7 @@ export async function saveBulkEmployeeStatutorySettings(request: Request, input:
   // Preflight the complete selection before the first effective-dated write.
   const [employeeRows, finalizedRows, futureRows, sameDateRows] = await Promise.all([
     actor.admin.from("employees").select("id,status").in("id", employeeIds),
-    actor.admin.from("payroll_entries").select("employee_id").in("employee_id", employeeIds).in("status", ["approved", "locked", "published"]).gte("payroll_month", effectiveFrom),
+    actor.admin.from("payroll_entries").select("employee_id").in("employee_id", employeeIds).in("status", ["locked", "published"]).gte("payroll_month", effectiveFrom),
     actor.admin.from("employee_statutory_settings").select("employee_id").in("employee_id", employeeIds).gt("effective_from", effectiveFrom),
     actor.admin.from("employee_statutory_settings").select("employee_id").in("employee_id", employeeIds).eq("effective_from", effectiveFrom),
   ]);
