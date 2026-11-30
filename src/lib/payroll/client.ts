@@ -74,6 +74,16 @@ export async function downloadPayrollEcr(runId: string) {
   await downloadResponse(`/api/payroll/ecr/${encodeURIComponent(runId)}`, "EPFO_ECR.txt");
 }
 
+export async function reconcileStatutoryWorkbook<T>(file: File, payrollMonth: string): Promise<T> {
+  const form = new FormData();
+  form.set("file", file);
+  form.set("payrollMonth", payrollMonth);
+  const response = await fetch("/api/payroll/statutory/reconciliation", { method: "POST", headers: { authorization: `Bearer ${await token()}` }, body: form });
+  const body = await response.json().catch(() => null) as T | { error?: string } | null;
+  if (!response.ok) throw new Error((body as { error?: string } | null)?.error || "Unable to reconcile EPFO membership");
+  return body as T;
+}
+
 export async function processPayslipDistribution(entryId: string, action: "process" | "resend" | "regenerate" = "process") {
   return payrollRequest(`/api/payroll/distribution`, { method: "POST", body: JSON.stringify({ entryId, action }) });
 }

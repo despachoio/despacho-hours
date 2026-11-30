@@ -479,6 +479,45 @@ export async function updatePayrollEntry(request: Request, entryId: string, valu
   return update.data;
 }
 
+export type PayrollSubmissionIssue = {
+  employeeId: string;
+  employeeCode: string;
+  employeeName: string;
+  membershipStatus: string;
+  category: "statutory_configuration" | "statutory_calculation";
+  issue: string;
+  requiredAction: string;
+};
+
+export async function validatePayrollSubmission(admin: SupabaseClient, runId: string) {
+  const entries = await admin.from("payroll_entries").select("employee_id,employee_code,employee_name,statutory_snapshot").eq("payroll_run_id", runId).order("employee_code");
+  if (entries.error) throw new Error(entries.error.message);
+  const issues: PayrollSubmissionIssue[] = [];
+  for (const entry of entries.data || []) {
+    const snapshot = entry.statutory_snapshot as { employeeSettings?: { eps_membership_status?: string }; result?: { validationErrors?: string[] } } | null;
+    const membershipStatus = snapshot?.employeeSettings?.eps_membership_status || "unverified";
+    const errors = snapshot?.result?.validationErrors || ["Statutory calculation snapshot is missing."];
+    for (const issue of errors) {
+      const membershipIssue = /EPS membership is unverified/i.test(issue);
+      const higherWageIssue = /Higher-wage EPS treatment is not approved/i.test(issue);
+      issues.push({
+        employeeId: entry.employee_id,
+        employeeCode: entry.employee_code,
+        employeeName: entry.employee_name,
+        membershipStatus,
+        category: membershipIssue || higherWageIssue ? "statutory_configuration" : "statutory_calculation",
+        issue,
+        requiredAction: membershipIssue
+          ? "Review official EPS membership records, then verify the employee's status in Statutory Contributions."
+          : higherWageIssue
+            ? "Confirm the approved higher-wage pension authorization and effective employee treatment."
+            : "Review the employee statutory settings and regenerate payroll after correcting the calculation input.",
+      });
+    }
+  }
+  return { valid: issues.length === 0, issues };
+}
+
 async function refreshRunTotals(admin: SupabaseClient, runId: string) {
   const entries = await admin.from("payroll_entries").select("*").eq("payroll_run_id", runId);
   if (entries.error) throw new Error(entries.error.message);
@@ -498,13 +537,8 @@ export async function transitionPayroll(request: Request, runId: string, action:
   const transition = nextByAction[action];
   if (!transition || !transition.from.includes(current.data.status)) throw new Error(`Cannot ${action} payroll in ${current.data.status} status`);
   if (action === "submit") {
-    const snapshots = await actor.admin.from("payroll_entries").select("employee_code,statutory_snapshot").eq("payroll_run_id", runId);
-    if (snapshots.error) throw new Error(snapshots.error.message);
-    const unresolved = (snapshots.data || []).flatMap((entry) => {
-      const snapshot = entry.statutory_snapshot as { result?: { validationErrors?: string[] } } | null;
-      return (snapshot?.result?.validationErrors || []).map((message) => `${entry.employee_code}: ${message}`);
-    });
-    if (unresolved.length) throw new Error(`Resolve statutory validation errors before finalizing payroll: ${unresolved.join(" ")}`);
+    const validation = await validatePayrollSubmission(actor.admin, runId);
+    if (!validation.valid) throw new Error(`Resolve ${validation.issues.length} statutory validation ${validation.issues.length === 1 ? "issue" : "issues"} before finalizing payroll.`);
   }
   const now = new Date().toISOString();
   const fields: Record<string, unknown> = { status: transition.to, updated_at: now, updated_by: actor.userId };
@@ -524,6 +558,10 @@ export async function cancelPayroll(request: Request, runId: string, reason: str
   if (!reason.trim()) throw new Error("A cancellation reason is required");
   const current = await actor.admin.from("payroll_runs").select("*").eq("id", runId).single();
   if (current.error) throw new Error(current.error.message);
+  if (!["draft", "under_review", "approved"].includes(current.data.status)) throw new Error("Submitted or published payroll cannot be cancelled. Use the controlled correction workflow instead.");
+  const distributions = await actor.admin.from("payslip_distributions").select("id,payslip_status,email_status").eq("payroll_run_id", runId).limit(1);
+  if (distributions.error) throw new Error(distributions.error.message);
+  if ((distributions.data || []).length) throw new Error("Payroll with generated or queued payslip distribution records cannot be cancelled.");
   await audit(actor.admin, actor, { action: "payroll_cancelled", runId, reason, previous: current.data });
   const removed = await actor.admin.from("payroll_runs").delete().eq("id", runId);
   if (removed.error) throw new Error(removed.error.message);
@@ -587,6 +625,9 @@ export async function saveEmployeeStatutorySettings(request: Request, input: Emp
   const effectiveFrom = validEffectiveDate(input.effective_from);
   const reason = String(input.override_reason || "").trim();
   if (!reason) throw new Error("An authorization reason is required for employee statutory settings.");
+  const verificationSource = String(input.verification_source || "").trim();
+  const verifiedOn = input.verified_on ? validEffectiveDate(input.verified_on) : null;
+  if (input.eps_membership_status !== "unverified" && (!verificationSource || !verifiedOn)) throw new Error("Verified EPS membership requires an official verification source and verification date.");
   if (input.epf_wage_override != null && (!Number.isFinite(Number(input.epf_wage_override)) || Number(input.epf_wage_override) < 0)) throw new Error("Enter a valid custom EPF wage ceiling.");
   const finalized = await actor.admin.from("payroll_entries").select("id").eq("employee_id", employeeId).in("status", ["approved", "locked", "published"]).gte("payroll_month", effectiveFrom).limit(1).maybeSingle();
   if (finalized.error) throw new Error(finalized.error.message);
@@ -601,7 +642,7 @@ export async function saveEmployeeStatutorySettings(request: Request, input: Emp
     const closed = await actor.admin.from("employee_statutory_settings").update({ effective_to: dateBefore(effectiveFrom) }).eq("id", previous.data.id);
     if (closed.error) throw new Error(closed.error.message);
   }
-  const inserted = await actor.admin.from("employee_statutory_settings").insert({ employee_id: employeeId, effective_from: effectiveFrom, effective_to: null, epf_applicable: input.epf_applicable, eps_membership_status: input.eps_membership_status, pension_higher_wages: input.pension_higher_wages, epf_wage_override: input.epf_wage_override, eps_wage_treatment: input.eps_wage_treatment, override_reason: reason, authorized_by: actor.userId }).select("*").single();
+  const inserted = await actor.admin.from("employee_statutory_settings").insert({ employee_id: employeeId, effective_from: effectiveFrom, effective_to: null, epf_applicable: input.epf_applicable, eps_membership_status: input.eps_membership_status, pension_higher_wages: input.pension_higher_wages, epf_wage_override: input.epf_wage_override, eps_wage_treatment: input.eps_wage_treatment, override_reason: reason, verification_source: input.eps_membership_status === "unverified" ? null : verificationSource, verified_on: input.eps_membership_status === "unverified" ? null : verifiedOn, verified_by: input.eps_membership_status === "unverified" ? null : actor.userId, authorized_by: actor.userId }).select("*").single();
   if (inserted.error) throw new Error(inserted.error.message);
   const history = await actor.admin.from("statutory_settings_history").insert({ setting_scope: "employee", setting_id: inserted.data.id, employee_id: employeeId, action: "created", previous_value: previous.data || null, new_value: inserted.data, effective_from: effectiveFrom, reason, changed_by: actor.userId });
   if (history.error) throw new Error(history.error.message);

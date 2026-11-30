@@ -39,6 +39,9 @@ export type EmployeeStatutorySettings = {
   epf_wage_override: number | null;
   eps_wage_treatment: "standard" | "approved_higher_wage" | "filing_specific";
   override_reason?: string | null;
+  verification_source?: string | null;
+  verified_on?: string | null;
+  verified_by?: string | null;
 };
 
 export type StatutoryCalculationInput = {
@@ -96,6 +99,9 @@ export const DEFAULT_EMPLOYEE_STATUTORY_SETTINGS: EmployeeStatutorySettings = {
   epf_wage_override: null,
   eps_wage_treatment: "standard",
   override_reason: null,
+  verification_source: null,
+  verified_on: null,
+  verified_by: null,
 };
 
 const finiteNonNegative = (value: number) => Number.isFinite(value) && value >= 0;

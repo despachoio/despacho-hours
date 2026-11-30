@@ -77,8 +77,10 @@ describe("centralized EPF, EPS and EDLI engine", () => {
 
 describe("statutory persistence and authorization contracts", () => {
   const migration = readFileSync("supabase/migrations/202611050001_payroll_statutory_contributions.sql", "utf8");
+  const verificationMigration = readFileSync("supabase/migrations/202611300001_employee_eps_verification.sql", "utf8");
   const server = readFileSync("src/lib/payroll/server.ts", "utf8");
   const settingsUi = readFileSync("src/components/payroll/StatutoryContributionsSettings.tsx", "utf8");
+  const processingUi = readFileSync("src/components/payroll/PayrollAdministration.tsx", "utf8");
 
   it("enforces non-overlapping effective dates and admin-only RLS", () => {
     expect(migration).toContain("prevent_overlapping_statutory_settings");
@@ -97,16 +99,37 @@ describe("statutory persistence and authorization contracts", () => {
   it("uses the shared engine for the settings preview", () => {
     expect(settingsUi).toContain("calculateStatutoryContributions({");
   });
+
+  it("requires auditable evidence before a membership status becomes verified", () => {
+    expect(verificationMigration).toContain("verification_source");
+    expect(verificationMigration).toContain("verified_on");
+    expect(verificationMigration).toContain("verified_by");
+    expect(verificationMigration).not.toMatch(/update\s+public\.employee_statutory_settings\s+set\s+eps_membership_status/i);
+    expect(server).toContain("Verified EPS membership requires an official verification source and verification date.");
+  });
+
+  it("validates before submission and provides employee-level corrective actions", () => {
+    expect(server).toContain("validatePayrollSubmission");
+    expect(processingUi).toContain('action: "validate_submission"');
+    expect(processingUi).toContain("Review Statutory Settings");
+    expect(processingUi).toContain("No payroll status, payslip, email, or employee setting was changed");
+  });
+
+  it("protects submitted runs from cancellation and retains distribution retry", () => {
+    expect(server).toContain('!["draft", "under_review", "approved"].includes(current.data.status)');
+    expect(server).toContain("generated or queued payslip distribution records cannot be cancelled");
+    expect(processingUi).toContain("Retry Failed Emails");
+  });
 });
 
 describe("EPFO ECR text", () => {
   it("uses the required field order, delimiter, whole rupees and no header", () => {
-    const content = buildEcrText([{ uan: "100605798297", memberName: "Rajeeth Dhasthagir", grossWages: 25_000, statutory: october(18_000) }]);
-    expect(content).toBe("100605798297#~#Rajeeth Dhasthagir#~#25000#~#18000#~#18000#~#15000#~#2160#~#1499#~#661#~#0#~#0");
+    const content = buildEcrText([{ uan: "999999999999", memberName: "Example Employee", grossWages: 25_000, statutory: october(18_000) }]);
+    expect(content).toBe("999999999999#~#Example Employee#~#25000#~#18000#~#18000#~#15000#~#2160#~#1499#~#661#~#0#~#0");
   });
 
   it("blocks invalid UANs and unresolved statutory validation errors", () => {
     expect(() => buildEcrText([{ uan: "123", memberName: "Employee", grossWages: 15_000, statutory: october(15_000) }])).toThrow(/12 digits/);
-    expect(() => buildEcrText([{ uan: "100605798297", memberName: "Employee", grossWages: 15_000, statutory: october(15_000, { eps_membership_status: "unverified" }) }])).toThrow(/unverified/);
+    expect(() => buildEcrText([{ uan: "999999999999", memberName: "Employee", grossWages: 15_000, statutory: october(15_000, { eps_membership_status: "unverified" }) }])).toThrow(/unverified/);
   });
 });

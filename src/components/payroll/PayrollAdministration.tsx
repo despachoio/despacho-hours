@@ -2,7 +2,7 @@
 
 import { useMemo, useRef, useState } from "react";
 import KairoButton from "@/components/ui/KairoButton";
-import { downloadBankTransfer, downloadGratuityRegister, downloadPayrollEcr, downloadPayrollSummary, downloadPayrollYtd, downloadPayslip, processPayslipDistribution, uploadForm16 } from "@/lib/payroll/client";
+import { downloadBankTransfer, downloadGratuityRegister, downloadPayrollEcr, downloadPayrollSummary, downloadPayrollYtd, downloadPayslip, payrollRequest, processPayslipDistribution, uploadForm16 } from "@/lib/payroll/client";
 import { currentFinancialYear, financialYearFromValue, financialYearOptions } from "@/lib/payroll/financialYear";
 import {
   buildBankTransferFile,
@@ -38,6 +38,7 @@ type PayrollData = {
   gratuityRegister?: GratuityRegisterRow[];
 };
 type Action = (payload: Record<string, unknown>, refresh?: boolean) => Promise<boolean>;
+type PayrollSubmissionIssue = { employeeId: string; employeeCode: string; employeeName: string; membershipStatus: string; category: string; issue: string; requiredAction: string };
 
 const money = (value: number) => `₹${Math.round(Number(value || 0)).toLocaleString("en-IN", { maximumFractionDigits: 0 })}`;
 const Card = ({ children, className = "" }: { children: React.ReactNode; className?: string }) => <section className={`relative overflow-hidden rounded-3xl border border-slate-200 bg-white shadow-[0_18px_45px_-32px_rgba(15,23,42,.35)] ${className}`}>{children}</section>;
@@ -61,13 +62,14 @@ const localDateValue = () => {
   return `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, "0")}-${String(date.getDate()).padStart(2, "0")}`;
 };
 
-export function PayrollProcessing({ data, month, setMonth, onAction, onRefresh, onEdit }: { data: PayrollData; month: string; setMonth: (value: string) => void; onAction: Action; onRefresh: () => Promise<void>; onEdit: (entry: PayrollEntry) => void }) {
+export function PayrollProcessing({ data, month, setMonth, onAction, onRefresh, onEdit, onReviewStatutoryEmployee }: { data: PayrollData; month: string; setMonth: (value: string) => void; onAction: Action; onRefresh: () => Promise<void>; onEdit: (entry: PayrollEntry) => void; onReviewStatutoryEmployee?: (employeeId: string) => void }) {
   const run = data.selectedRun || null;
   const [busy, setBusy] = useState("");
   const [processingDate, setProcessingDate] = useState(run?.processing_date || localDateValue());
   const [exportError, setExportError] = useState("");
   const [confirmingBankExport, setConfirmingBankExport] = useState(false);
   const [distribution, setDistribution] = useState<{ open: boolean; completed: number; total: number; failed: Array<{ entryId: string; message: string }> }>({ open: false, completed: 0, total: 0, failed: [] });
+  const [submissionIssues, setSubmissionIssues] = useState<PayrollSubmissionIssue[]>([]);
 
   async function execute(name: string, payload: Record<string, unknown>) {
     if (busy) return;
@@ -103,15 +105,20 @@ export function PayrollProcessing({ data, month, setMonth, onAction, onRefresh, 
   async function submitAndDistribute() {
     if (!run || busy) return;
     setBusy("submit");
-    setDistribution({ open: true, completed: 0, total: run.entries?.length || 0, failed: [] });
+    setSubmissionIssues([]);
     try {
+      const validation = await payrollRequest<{ valid: boolean; issues: PayrollSubmissionIssue[] }>("/api/payroll", { method: "POST", body: JSON.stringify({ action: "validate_submission", runId: run.id }) });
+      if (!validation.valid) { setSubmissionIssues(validation.issues); return; }
+      setDistribution({ open: true, completed: 0, total: run.entries?.length || 0, failed: [] });
       const submitted = await onAction({ action: "submit", runId: run.id }, false);
-      if (!submitted) { setDistribution((current) => ({ ...current, total: 0, failed: [{ entryId: "", message: "Payroll submission failed. Payslips were not distributed." }] })); return; }
+      if (!submitted) { setDistribution((current) => ({ ...current, total: 0, failed: [{ entryId: "", message: "Payroll submission did not complete. Review the detailed error above. No payslips were generated or distributed." }] })); return; }
       for (const entry of run.entries || []) {
         try { await processPayslipDistribution(entry.id); }
         catch (cause) { setDistribution((current) => ({ ...current, failed: [...current.failed, { entryId: entry.id, message: cause instanceof Error ? cause.message : "Distribution failed" }] })); }
         finally { setDistribution((current) => ({ ...current, completed: current.completed + 1 })); }
       }
+    } catch (cause) {
+      setExportError(cause instanceof Error ? cause.message : "Unable to validate payroll submission.");
     } finally { setBusy(""); }
   }
 
@@ -160,11 +167,12 @@ export function PayrollProcessing({ data, month, setMonth, onAction, onRefresh, 
         {run && canApprovePayroll(run.status) ? <KairoButton type="button" disabled={Boolean(busy)} onClick={() => void execute("approve", { action: "approve", runId: run.id })}>{busy === "approve" ? "Approving..." : "Approve Payroll"}</KairoButton> : null}
         {run && canSubmitPayroll(run.status) ? <KairoButton type="button" disabled={Boolean(busy)} onClick={() => void submitAndDistribute()}>{busy === "submit" ? "Submitting..." : "Submit Payroll"}</KairoButton> : null}
         {run?.status === "published" && failedDistributionEntries.length ? <KairoButton type="button" disabled={Boolean(busy)} onClick={() => void resumeFailed()}>Retry Failed Emails ({failedDistributionEntries.length})</KairoButton> : null}
-        {run ? <KairoButton type="button" variant="danger" disabled={Boolean(busy)} onClick={() => void cancel()}>{busy === "cancel" ? "Cancelling..." : "Cancel Payroll"}</KairoButton> : null}
+        {run && ["draft", "under_review", "approved"].includes(run.status) ? <KairoButton type="button" variant="danger" disabled={Boolean(busy)} onClick={() => void cancel()}>{busy === "cancel" ? "Cancelling..." : "Cancel Payroll"}</KairoButton> : null}
         {run && canExportPayroll(run.status) ? <div className="ml-auto flex flex-wrap gap-3"><KairoButton type="button" disabled={Boolean(busy)} onClick={() => void downloadSalaryRegister(run, data.bankDetails || [])}>Download Salary Register</KairoButton>{data.role === "finance admin" ? <><KairoButton type="button" variant="secondary" disabled={Boolean(busy)} onClick={exportBankFile}>Export Bank Transfer File</KairoButton><KairoButton type="button" variant="secondary" disabled={Boolean(busy)} onClick={() => void (async()=>{setBusy("ecr");setExportError("");try{await downloadPayrollEcr(run.id);}catch(cause){setExportError(cause instanceof Error?cause.message:"Unable to generate EPFO ECR file.");}finally{setBusy("");}})()}>{busy === "ecr" ? "Generating ECR..." : "Download EPFO ECR"}</KairoButton></> : null}</div> : null}
       </div>
       {exportError && !confirmingBankExport ? <p role="alert" className="mt-4 whitespace-pre-line rounded-xl border border-red-200 bg-red-50 px-4 py-3 text-sm font-semibold text-red-700">{exportError}</p> : null}
     </Card>
+    {submissionIssues.length ? <Card className="border-red-200"><div className="border-b border-red-100 bg-red-50 px-6 py-5"><p className="text-xs font-bold uppercase tracking-[.16em] text-red-700">Submission blocked safely</p><h2 className="mt-1 text-xl font-bold text-slate-950">Resolve statutory configuration before submission</h2><p className="mt-2 text-sm text-slate-600">No payroll status, payslip, email, or employee setting was changed. Review each employee below and submit again after verification.</p></div><div className="overflow-x-auto"><table className="min-w-full text-sm"><thead className="bg-slate-950 text-left text-xs uppercase text-slate-300"><tr><th className="px-4 py-3">Employee</th><th className="px-4 py-3">EPS status</th><th className="px-4 py-3">Issue</th><th className="px-4 py-3">Required action</th><th className="px-4 py-3">Review</th></tr></thead><tbody className="divide-y divide-slate-100">{submissionIssues.map((issue) => <tr key={`${issue.employeeId}-${issue.issue}`}><td className="px-4 py-3"><p className="font-bold">{issue.employeeCode} · {issue.employeeName}</p><p className="mt-1 text-xs capitalize text-slate-500">{issue.category.replaceAll("_", " ")}</p></td><td className="px-4 py-3 capitalize">{issue.membershipStatus.replaceAll("_", " ")}</td><td className="max-w-md px-4 py-3 text-red-800">{issue.issue}</td><td className="max-w-md px-4 py-3">{issue.requiredAction}</td><td className="px-4 py-3"><KairoButton type="button" variant="secondary" onClick={() => onReviewStatutoryEmployee?.(issue.employeeId)}>Review Statutory Settings</KairoButton></td></tr>)}</tbody></table></div></Card> : null}
     {run ? <>
       <div className="grid gap-3 sm:grid-cols-2 xl:grid-cols-4"><Metric label="Employees Processed" value={String(run.employee_count)} colour="text-[var(--kairo-primary)]"/><Metric label="Net Payroll" value={money(run.net_payroll)} colour="text-emerald-700"/><Metric label="Total PF Amount" value={money(runSummary.totalPf)} colour="text-cyan-700"/><Metric label="Total PT Amount" value={money(runSummary.professionalTax)} colour="text-rose-700"/><Metric label="TDS Amount" value={money(runSummary.tds)} colour="text-amber-700"/><Metric label="Status" value={lifecycle || "Generated"} colour="text-violet-700"/><Metric label="Payslip Status" value={run.status === "published" ? `${generatedCount}/${run.employee_count} Generated` : "Pending submission"} colour="text-blue-700"/><Metric label="Email Status" value={run.status === "published" ? failedDistributionEntries.length ? `${failedDistributionEntries.length} Failed` : `${emailedCount}/${run.employee_count} Completed` : "Pending submission"} colour={failedDistributionEntries.length ? "text-rose-700" : "text-emerald-700"}/></div>
       <SalaryRegister run={run} bankDetails={data.bankDetails || []} editable={canEditPayroll(run.status)} onEdit={onEdit} />
