@@ -86,15 +86,21 @@ describe("Workforce terminology", () => {
 });
 
 describe("My Payroll presentation", () => {
-  it("uses one default-hidden amount toggle for every monetary field in My Payroll", () => {
+  it("uses independent default-hidden amount toggles in My Payroll", () => {
     const payroll = source("src/components/payroll/PayrollWorkspace.tsx");
     const overview = payroll.slice(payroll.indexOf("function EmployeeOverview"), payroll.indexOf("function PayrollHistory"));
-    expect(overview).toContain("setAmountsVisible] = useState(false)");
-    expect(overview).toContain("amountsVisible ? Eye : EyeOff");
+    expect(overview).toContain("useState<Partial<Record<PayrollAmountId, boolean>>>({})");
+    expect(overview).toContain("visibleAmounts[id] === true");
+    expect(overview).toContain("...current, [id]: !current[id]");
+    expect(overview).toContain("visible ? Eye : EyeOff");
     expect(overview).toContain('window.addEventListener("pagehide"');
     expect(overview).toContain('event === "SIGNED_OUT"');
-    expect(overview).toContain('aria-hidden="true">₹ ••••••</span>');
+    expect(overview).toContain('aria-hidden="true">₹ ******</span>');
     expect(overview).toContain('className="sr-only">Amount hidden</span>');
+    expect(overview).not.toContain(">My Payroll</h2>");
+    for (const id of ["earnings", "deductions", "netPay", "latestPayslip", "gratuity", "basicSalary", "gratuityCeiling"]) {
+      expect(overview).toContain(`amountToggle("${id}")`);
+    }
     expect(overview.match(/\bmoney\(/g)).toHaveLength(1);
     expect(overview.match(/<PrivatePayrollAmount /g)).toHaveLength(7);
     expect(payroll.slice(payroll.indexOf("function PayrollHistory"))).not.toContain("<PrivatePayrollAmount");

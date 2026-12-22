@@ -237,6 +237,9 @@ export default function PayrollWorkspace() {
 );
 }
 
+type PayrollAmountId = "earnings" | "deductions" | "netPay" | "latestPayslip" | "gratuity" | "basicSalary" | "gratuityCeiling";
+type PayrollAmountToggle = { visible: boolean; onToggle: () => void };
+
 function EmployeeOverview({
   entry,
   entries,
@@ -248,7 +251,7 @@ function EmployeeOverview({
   gratuityProfile: GratuityProfile;
   form16Documents: Form16Document[];
 }) {
-  const [amountsVisible, setAmountsVisible] = useState(false);
+  const [visibleAmounts, setVisibleAmounts] = useState<Partial<Record<PayrollAmountId, boolean>>>({});
   const [downloading, setDownloading] = useState(false);
   const [downloadError, setDownloadError] = useState("");
 
@@ -257,12 +260,12 @@ function EmployeeOverview({
     const { data: { subscription } } = supabase.auth.onAuthStateChange((event, session) => {
       const nextUserId = session?.user.id ?? null;
       if (event === "SIGNED_OUT" || (userId !== undefined && nextUserId !== userId)) {
-        setAmountsVisible(false);
+        setVisibleAmounts({});
       }
       userId = nextUserId;
     });
     // Mask before the browser takes a back/forward cache snapshot.
-    const maskBeforeLeaving = () => flushSync(() => setAmountsVisible(false));
+    const maskBeforeLeaving = () => flushSync(() => setVisibleAmounts({}));
     window.addEventListener("pagehide", maskBeforeLeaving);
     return () => {
       subscription.unsubscribe();
@@ -271,8 +274,12 @@ function EmployeeOverview({
   }, []);
 
   const financialYear = currentFinancialYear();
-  const visibilityAction = amountsVisible ? "Hide amounts" : "Show amounts";
-  const VisibilityIcon = amountsVisible ? Eye : EyeOff;
+  function amountToggle(id: PayrollAmountId): PayrollAmountToggle {
+    return {
+      visible: visibleAmounts[id] === true,
+      onToggle: () => setVisibleAmounts((current) => ({ ...current, [id]: !current[id] })),
+    };
+  }
 
   const ytd = entries
     .filter((item) =>
@@ -315,36 +322,24 @@ function EmployeeOverview({
 
   return (
     <div className="space-y-6">
-      <div className="flex items-center gap-2">
-        <h2 className="text-2xl font-bold tracking-tight text-slate-950">My Payroll</h2>
-        <button
-          type="button"
-          aria-label={visibilityAction}
-          title={visibilityAction}
-          onClick={() => setAmountsVisible((visible) => !visible)}
-          className="inline-flex size-11 items-center justify-start rounded-md text-[var(--kairo-primary)] opacity-75 hover:opacity-100 focus-visible:opacity-100 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--kairo-primary)]"
-        >
-          <VisibilityIcon size={20} aria-hidden="true" />
-        </button>
-      </div>
       <div className="grid gap-4 md:grid-cols-3">
         <Metric
           label={`${financialYear.label} Earnings`}
-          value={<PrivatePayrollAmount value={ytd.earnings} visible={amountsVisible} />}
+          value={<PrivatePayrollAmount value={ytd.earnings} label="YTD earnings" {...amountToggle("earnings")} />}
           colour="text-emerald-700"
           tone="emerald"
         />
 
         <Metric
           label={`${financialYear.label} Deductions`}
-          value={<PrivatePayrollAmount value={ytd.deductions} visible={amountsVisible} />}
+          value={<PrivatePayrollAmount value={ytd.deductions} label="YTD deductions" {...amountToggle("deductions")} />}
           colour="text-rose-700"
           tone="rose"
         />
 
         <Metric
           label={`${financialYear.label} Net Pay`}
-          value={<PrivatePayrollAmount value={ytd.net} visible={amountsVisible} />}
+          value={<PrivatePayrollAmount value={ytd.net} label="YTD net pay" {...amountToggle("netPay")} />}
           colour="text-[var(--kairo-primary)]"
           tone="blue"
         />
@@ -366,7 +361,7 @@ function EmployeeOverview({
               <p className="mt-2 text-sm text-slate-500">
                 Net salary{" "}
                 <strong className="text-[var(--kairo-primary)]">
-                  <PrivatePayrollAmount value={entry.net_salary} visible={amountsVisible} />
+                  <PrivatePayrollAmount value={entry.net_salary} label="latest net salary" {...amountToggle("latestPayslip")} />
                 </strong>
               </p>
             </div>
@@ -396,7 +391,7 @@ function EmployeeOverview({
         ) : null}
       </Card>
 
-      <GratuityCard profile={gratuityProfile} amountsVisible={amountsVisible} />
+      <GratuityCard profile={gratuityProfile} amountToggle={amountToggle} />
 
       <Form16Card documents={form16Documents} entries={entries} />
     </div>
@@ -477,21 +472,35 @@ function tenureLabel(years: number, months: number) {
   return parts.join(" ");
 }
 
-function PrivatePayrollAmount({ value, visible }: { value: number; visible: boolean }) {
+function PrivatePayrollAmount({ value, label, visible, onToggle }: PayrollAmountToggle & { value: number; label: string }) {
+  const VisibilityIcon = visible ? Eye : EyeOff;
+  const actionLabel = `${visible ? "Hide" : "Show"} ${label}`;
   return (
-    <span className="inline-block min-w-[12ch] whitespace-nowrap tabular-nums">
-      {visible ? money(value) : (
-        <>
-          <span aria-hidden="true">₹ ••••••</span>
-          <span className="sr-only">Amount hidden</span>
-        </>
-      )}
+    <span className="inline-flex min-w-[12ch] items-center gap-2 align-middle tabular-nums">
+      <span className="whitespace-nowrap">
+        {visible ? money(value) : (
+          <>
+            <span aria-hidden="true">₹ ******</span>
+            <span className="sr-only">Amount hidden</span>
+          </>
+        )}
+      </span>
+      <button
+        type="button"
+        aria-label={actionLabel}
+        title={actionLabel}
+        onClick={onToggle}
+        className="inline-grid size-11 shrink-0 place-items-center rounded-md text-[var(--kairo-primary)] opacity-75 hover:opacity-100 focus-visible:opacity-100 focus-visible:outline-2 focus-visible:outline-inset focus-visible:outline-[var(--kairo-primary)]"
+      >
+        <VisibilityIcon size={18} aria-hidden="true" />
+      </button>
     </span>
   );
 }
 
-function GratuityCard({ profile, amountsVisible }: { profile: GratuityProfile; amountsVisible: boolean }) {
+function GratuityCard({ profile, amountToggle }: { profile: GratuityProfile; amountToggle: (id: PayrollAmountId) => PayrollAmountToggle }) {
   const estimate = calculateGratuityEstimate(profile);
+  const gratuityToggle = amountToggle("gratuity");
   const eligibilityProgress = Math.min(100, Math.round((estimate.completedMonths / REGULAR_GRATUITY_ELIGIBILITY_MONTHS) * 100));
 
   return (
@@ -511,7 +520,7 @@ function GratuityCard({ profile, amountsVisible }: { profile: GratuityProfile; a
               {estimate.eligible ? "Regular-service eligibility met" : "Regular-service eligibility pending"}
             </p>
             <p className="mt-2 text-3xl font-bold tabular-nums text-[var(--kairo-primary)]">
-              <PrivatePayrollAmount value={estimate.eligible ? estimate.payableEstimate : estimate.accruedEstimate} visible={amountsVisible} />
+              <PrivatePayrollAmount value={estimate.eligible ? estimate.payableEstimate : estimate.accruedEstimate} label="estimated gratuity" {...gratuityToggle} />
             </p>
             <p className="mt-1 text-xs text-slate-500">
               {estimate.eligible ? "Estimated payable if employment ended today" : "Indicative accrued amount; not currently payable"}
@@ -533,8 +542,8 @@ function GratuityCard({ profile, amountsVisible }: { profile: GratuityProfile; a
           <div className="mt-7 grid gap-3 sm:grid-cols-2 xl:grid-cols-4">
             <GratuityDetail label="Completed tenure" value={tenureLabel(estimate.completedYears, estimate.remainingMonths)} labelClassName="text-[var(--kairo-primary)]" />
             <GratuityDetail label="Counted service" value={`${estimate.countedServiceYears} ${estimate.countedServiceYears === 1 ? "year" : "years"}`} labelClassName="text-[var(--kairo-primary)]" />
-            <GratuityDetail label="Basic Salary" value={<PrivatePayrollAmount value={estimate.wageBasis} visible={amountsVisible} />} labelClassName="text-[var(--kairo-primary)]" />
-            <GratuityDetail label="Statutory ceiling" value={<PrivatePayrollAmount value={GRATUITY_CEILING} visible={amountsVisible} />} labelClassName="text-[var(--kairo-primary)]" />
+            <GratuityDetail label="Basic Salary" value={<PrivatePayrollAmount value={estimate.wageBasis} label="basic salary" {...amountToggle("basicSalary")} />} labelClassName="text-[var(--kairo-primary)]" />
+            <GratuityDetail label="Statutory ceiling" value={<PrivatePayrollAmount value={GRATUITY_CEILING} label="gratuity statutory ceiling" {...amountToggle("gratuityCeiling")} />} labelClassName="text-[var(--kairo-primary)]" />
           </div>
 
           {!estimate.eligible ? (
@@ -550,7 +559,7 @@ function GratuityCard({ profile, amountsVisible }: { profile: GratuityProfile; a
           ) : null}
 
           <div className="mt-6 border-t border-indigo-100 pt-5 text-xs leading-5 text-slate-500">
-            <p className="font-semibold text-slate-700">Estimate: (basic salary × 15 ÷ 26) × counted service years{amountsVisible && estimate.capped ? ", limited to the statutory ceiling" : ""}.</p>
+            <p className="font-semibold text-slate-700">Estimate: (basic salary × 15 ÷ 26) × counted service years{gratuityToggle.visible && estimate.capped ? ", limited to the statutory ceiling" : ""}.</p>
             <p className="mt-1">For completed service beyond a full year, only a part exceeding six months is counted as another year. This is an informational estimate—not a guaranteed settlement. Actual gratuity depends on applicable wage components, continuous service, employment classification, the reason and date of separation, and the law and ceiling in force at settlement. Special rules may apply to fixed-term employment, death, or disablement.</p>
           </div>
         </>
