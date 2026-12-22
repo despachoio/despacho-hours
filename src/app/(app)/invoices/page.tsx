@@ -41,6 +41,7 @@ type Invoice = {
   total_amount: number;
   paid_amount: number | null;
   status: string;
+  stripe_checkout_status?: string | null;
   generated_from_recurring: boolean;
   clients: { name: string } | null;
 };
@@ -238,6 +239,11 @@ function InvoiceTable({
                       Recurring
                     </span>
                   ) : null}
+                  {invoice.stripe_checkout_status === "failed" ? (
+                    <span className="ml-2 rounded-full bg-red-50 px-2 py-1 text-[9px] font-bold uppercase text-red-700 ring-1 ring-red-200">
+                      AutoPay Failed
+                    </span>
+                  ) : null}
                 </td>
                 <td className="px-5 py-4 font-semibold text-slate-700">
                   {invoice.clients?.name ? (
@@ -400,7 +406,7 @@ function InvoicesPageContent() {
         supabase
           .from("invoices")
           .select(
-            "id,invoice_number,client_id,issue_date,due_date,currency,total_amount,paid_amount,status,generated_from_recurring,clients(name)",
+            "id,invoice_number,client_id,issue_date,due_date,currency,total_amount,paid_amount,status,generated_from_recurring,stripe_checkout_status,clients(name)",
           )
           .in("status", ["draft", "sent", "overdue"])
           .order("due_date", { ascending: true })
@@ -527,11 +533,15 @@ function InvoicesPageContent() {
     let query = supabase
       .from("invoices")
       .select(
-        "id,invoice_number,client_id,issue_date,due_date,currency,total_amount,paid_amount,status,generated_from_recurring,clients(name)",
+        "id,invoice_number,client_id,issue_date,due_date,currency,total_amount,paid_amount,status,generated_from_recurring,stripe_checkout_status,clients(name)",
         { count: "exact" },
       );
     if (clientFilter) query = query.eq("client_id", clientFilter);
-    if (statusFilter === "open")
+    if (statusFilter === "autopay_failed") {
+      query = query
+        .in("status", ["sent", "overdue"])
+        .eq("stripe_checkout_status", "failed");
+    } else if (statusFilter === "open")
       query = query.in("status", ["draft", "sent", "overdue"]);
     else if (statusFilter) query = query.eq("status", statusFilter);
     if (currencyFilter) query = query.eq("currency", currencyFilter);
@@ -1042,6 +1052,7 @@ function InvoicesPageContent() {
               >
                 <option value="">All Statuses</option>
                 <option value="open">Open (Sent + Overdue)</option>
+                <option value="autopay_failed">AutoPay Failed</option>
                 {["draft", "sent", "overdue", "paid", "void", "cancelled"].map(
                   (value) => (
                     <option key={value} value={value}>

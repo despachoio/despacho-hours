@@ -1,6 +1,7 @@
 import type Stripe from "stripe";
 import { loadPublicInvoice } from "@/lib/public-invoice-payment";
 import { reconcileStripePaymentIntent } from "@/lib/stripe-reconciliation";
+import { recordPaymentIntentWebhookAttempt } from "@/lib/stripe-autopay-attempts";
 import {
   getServerAdminClient,
   getStripe,
@@ -192,6 +193,12 @@ export async function POST(request: Request) {
         paymentIntent,
         origin: "webhook",
       });
+      await recordPaymentIntentWebhookAttempt(admin, {
+        eventId: event.id,
+        eventType: event.type,
+        invoiceId: invoice.id,
+        paymentIntent,
+      });
       const customerId = stripeId(paymentIntent.customer);
       const paymentMethodId = stripeId(paymentIntent.payment_method);
 
@@ -241,6 +248,12 @@ export async function POST(request: Request) {
         );
       }
     } else if (event.type === "payment_intent.payment_failed") {
+      await recordPaymentIntentWebhookAttempt(admin, {
+        eventId: event.id,
+        eventType: event.type,
+        invoiceId: invoice.id,
+        paymentIntent,
+      });
       const failure =
         paymentIntent.last_payment_error?.message || "Stripe payment failed";
       const failureUpdate = await admin
@@ -259,6 +272,12 @@ export async function POST(request: Request) {
         `Stripe payment failed: ${failure}`,
       );
     } else {
+      await recordPaymentIntentWebhookAttempt(admin, {
+        eventId: event.id,
+        eventType: event.type,
+        invoiceId: invoice.id,
+        paymentIntent,
+      });
       const checkoutStatus =
         event.type === "payment_intent.processing" ? "processing" : "canceled";
       const statusUpdate = await admin

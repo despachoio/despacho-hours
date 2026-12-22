@@ -148,6 +148,24 @@ export async function reconcileStripePaymentIntent({
   if (!existing.data) {
     await enableInvoicePaymentNotifications(admin, invoice.id);
   }
+  const attemptUpdate = await admin
+    .from("invoice_payment_attempts")
+    .update({
+      outcome: "succeeded",
+      payment_intent_status: paymentIntent.status,
+      completed_at: new Date().toISOString(),
+      updated_at: new Date().toISOString(),
+    })
+    .eq("invoice_id", invoice.id)
+    .eq("stripe_payment_intent_id", paymentIntent.id)
+    .in("outcome", ["processing", "reconciliation_pending"]);
+  if (attemptUpdate.error) {
+    console.error("Stripe payment-attempt completion failed", {
+      invoiceId: invoice.id,
+      paymentIntentId: paymentIntent.id,
+      error: attemptUpdate.error.message,
+    });
+  }
   await sendInvoicePaymentNotifications(admin, invoice.id);
   return {
     alreadyCompleted: Boolean(existing.data),

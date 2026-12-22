@@ -1,5 +1,6 @@
 import "server-only";
 
+import type Stripe from "stripe";
 import type { SupabaseClient } from "@supabase/supabase-js";
 import { invoiceReceiptEmail } from "@/lib/invoice-recipients";
 import { loadPublicInvoice } from "@/lib/public-invoice-payment";
@@ -11,6 +12,14 @@ import {
   supportedCurrency,
   toMinorUnits,
 } from "@/lib/stripe";
+import {
+  beginInvoicePaymentAttempt,
+  completeInvoicePaymentAttempt,
+  loadPaymentMethodSummary,
+  paymentIntentFailure,
+  stripeFailure,
+  updateInvoicePaymentAttempt,
+} from "@/lib/stripe-autopay-attempts";
 
 export async function attemptRecurringInvoiceAutopay(
   admin: SupabaseClient,
@@ -19,7 +28,7 @@ export async function attemptRecurringInvoiceAutopay(
   const { data: invoice, error } = await admin
     .from("invoices")
     .select(
-      "id,invoice_number,client_id,status,currency,total_amount,public_payment_token,sent_to,recurring_schedule_id,autopay_attempted_at,stripe_payment_intent_id,clients(stripe_customer_id,autopay_enabled,stripe_default_payment_method_id)",
+      "id,invoice_number,client_id,status,currency,total_amount,public_payment_token,sent_to,recurring_schedule_id,autopay_attempted_at,stripe_payment_intent_id,clients(stripe_customer_id,autopay_enabled,stripe_default_payment_method_id,autopay_consent_at)",
     )
     .eq("id", invoiceId)
     .single();
@@ -33,6 +42,7 @@ export async function attemptRecurringInvoiceAutopay(
     : invoice.clients;
   if (
     !client?.autopay_enabled ||
+    !client.autopay_consent_at ||
     !client.stripe_customer_id ||
     !client.stripe_default_payment_method_id
   ) {
@@ -53,8 +63,29 @@ export async function attemptRecurringInvoiceAutopay(
   const attemptedAt = new Date().toISOString();
   const currency = supportedCurrency(invoice.currency);
   const stripe = getStripe();
+  const paymentMethod = await loadPaymentMethodSummary(
+    client.stripe_default_payment_method_id,
+  ).catch(() => null);
+  if (!paymentMethod || paymentMethod.customerId !== client.stripe_customer_id) {
+    return { attempted: false, reason: "payment_method_not_authorized" };
+  }
+  const started = await beginInvoicePaymentAttempt(admin, {
+    invoiceId: invoice.id,
+    amount: Number(invoice.total_amount),
+    currency,
+    source: "automatic",
+    requestKey: `automatic:${invoice.id}:1`,
+    paymentIntentId: invoice.stripe_payment_intent_id,
+    customerId: client.stripe_customer_id,
+    paymentMethod,
+  });
+  if (!started.attempt || started.concurrent) {
+    return { attempted: false, reason: "payment_already_processing" };
+  }
+  const attemptId = started.attempt.id as string;
+  let intent: Stripe.PaymentIntent | null = null;
   try {
-    let intent = invoice.stripe_payment_intent_id
+    intent = invoice.stripe_payment_intent_id
       ? await stripe.paymentIntents.retrieve(invoice.stripe_payment_intent_id)
       : null;
     if (intent?.status === "succeeded") {
@@ -69,6 +100,10 @@ export async function attemptRecurringInvoiceAutopay(
         paymentIntent: intent,
         origin: "status",
       });
+      await completeInvoicePaymentAttempt(admin, attemptId, {
+        outcome: "succeeded",
+        paymentIntent: intent,
+      });
       return {
         attempted: true,
         paymentIntentId: intent.id,
@@ -76,6 +111,10 @@ export async function attemptRecurringInvoiceAutopay(
       };
     }
     if (intent?.status === "processing") {
+      await completeInvoicePaymentAttempt(admin, attemptId, {
+        outcome: "reconciliation_pending",
+        paymentIntent: intent,
+      });
       return {
         attempted: true,
         paymentIntentId: intent.id,
@@ -83,6 +122,11 @@ export async function attemptRecurringInvoiceAutopay(
       };
     }
     if (intent?.status === "canceled") {
+      await completeInvoicePaymentAttempt(admin, attemptId, {
+        outcome: "canceled",
+        paymentIntent: intent,
+        failure: paymentIntentFailure(intent),
+      });
       return {
         attempted: true,
         paymentIntentId: intent.id,
@@ -125,6 +169,14 @@ export async function attemptRecurringInvoiceAutopay(
         source: "autopay",
       });
     }
+    await updateInvoicePaymentAttempt(admin, attemptId, {
+      stripe_payment_intent_id: intent.id,
+      stripe_customer_id: client.stripe_customer_id,
+      stripe_payment_method_id: paymentMethod.id,
+      payment_method_brand: paymentMethod.brand,
+      payment_method_last4: paymentMethod.last4,
+      payment_intent_status: intent.status,
+    });
     const stored = await admin
       .from("invoices")
       .update({
@@ -143,17 +195,60 @@ export async function attemptRecurringInvoiceAutopay(
       description: "Stripe Autopay attempted",
       created_at: attemptedAt,
     });
-    const confirmed = await stripe.paymentIntents.confirm(intent.id, {
-      payment_method: client.stripe_default_payment_method_id,
-      off_session: true,
-    });
+    const confirmed = await stripe.paymentIntents.confirm(
+      intent.id,
+      {
+        payment_method: client.stripe_default_payment_method_id,
+        off_session: true,
+      },
+      { idempotencyKey: started.attempt.idempotency_key },
+    );
     await admin
       .from("invoices")
       .update({ stripe_checkout_status: confirmed.status })
       .eq("id", invoice.id);
+    if (confirmed.status === "succeeded" || confirmed.status === "processing") {
+      await completeInvoicePaymentAttempt(admin, attemptId, {
+        outcome: "reconciliation_pending",
+        paymentIntent: confirmed,
+      });
+    } else {
+      const failure = paymentIntentFailure(confirmed);
+      await completeInvoicePaymentAttempt(admin, attemptId, {
+        outcome:
+          confirmed.status === "requires_action" ? "action_required" : "failed",
+        paymentIntent: confirmed,
+        failure,
+      });
+    }
     return { attempted: true, paymentIntentId: intent.id, status: confirmed.status };
   } catch (stripeError) {
-    const message = safeStripeError(stripeError);
+    const failure = stripeFailure(stripeError);
+    const message = failure.message || safeStripeError(stripeError);
+    const latest = intent
+      ? await stripe.paymentIntents.retrieve(intent.id).catch(() => null)
+      : null;
+    await completeInvoicePaymentAttempt(admin, attemptId, {
+      outcome:
+        latest?.status === "succeeded" || latest?.status === "processing"
+          ? "reconciliation_pending"
+          : failure.errorCode === "authentication_required"
+            ? "action_required"
+            : "failed",
+      paymentIntent: latest,
+      failure,
+    });
+    if (latest?.status === "succeeded" || latest?.status === "processing") {
+      await admin
+        .from("invoices")
+        .update({ stripe_checkout_status: latest.status })
+        .eq("id", invoice.id);
+      return {
+        attempted: true,
+        paymentIntentId: latest.id,
+        status: latest.status,
+      };
+    }
     await admin
       .from("invoices")
       .update({

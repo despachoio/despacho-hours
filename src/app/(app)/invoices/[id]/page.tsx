@@ -12,6 +12,7 @@ import PaymentCard from "./components/PaymentCard";
 import InvoiceNotes from "./components/InvoiceNotes";
 import InvoiceActions from "./components/InvoiceActions";
 import InvoiceTimeline from "./components/InvoiceTimeline";
+import AutopayRecovery from "./components/AutopayRecovery";
 
 export type Invoice = {
   id: string;
@@ -458,6 +459,12 @@ export default function InvoiceDetailPage() {
             <InvoiceItems items={items} />
 
             <InvoiceSummary invoice={invoice} />
+
+            <AutopayRecovery
+              invoiceId={invoice.id}
+              enabled={isAdmin}
+              onUpdated={() => void loadInvoice()}
+            />
 
             <InvoiceNotes notes={invoice.notes} />
           </div>
