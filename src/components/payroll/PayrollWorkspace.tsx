@@ -1,6 +1,8 @@
 "use client";
 
 import { useCallback, useEffect, useMemo, useState } from "react";
+import { flushSync } from "react-dom";
+import { Eye, EyeOff } from "lucide-react";
 import KairoButton from "@/components/ui/KairoButton";
 import { downloadForm16, downloadPayrollYtd, downloadPayslip, payrollRequest } from "@/lib/payroll/client";
 import { currentFinancialYear, financialYearFromValue, financialYearOptions, isInFinancialYear } from "@/lib/payroll/financialYear";
@@ -19,6 +21,7 @@ import PayrollPolicy from "@/components/payroll/PayrollPolicy";
 import TimeOffIcon, { type TimeOffIconName } from "@/components/time-off/TimeOffIcon";
 import StatutoryContributionsSettings from "@/components/payroll/StatutoryContributionsSettings";
 import type { CompanyStatutorySettings, EmployeeStatutorySettings } from "@/lib/payroll/statutory";
+import { supabase } from "@/lib/supabase";
 
 type Employee = { id: string; employee_code: string; name: string; title: string | null; department: string | null };
 type PayrollData = { role: string; ownEntries: PayrollEntry[]; ownForm16Documents: Form16Document[]; gratuityProfile: GratuityProfile; gratuityRegister?: GratuityRegisterRow[]; form16Documents?: Form16Document[]; form16Employees?: Array<Employee & { status: string; date_of_joining: string | null }>; runs?: PayrollRun[]; structures?: SalaryStructure[]; recurringAdjustments?: RecurringPayrollAdjustment[]; settings?: PayrollSettings; employees?: Employee[]; selectedRun?: PayrollRun | null; bankDetails?: EmployeeBankDetails[]; companyBankDetails?: CompanyPayrollBankDetails; audit?: Array<Record<string, unknown>>; statutorySettings?: CompanyStatutorySettings[]; employeeStatutorySettings?: Array<EmployeeStatutorySettings & { id: string; effective_from: string; effective_to: string | null; employees?: Employee | Employee[] | null }>; statutoryHistory?: Array<{ id: string | number; setting_scope: string; effective_from: string | null; reason: string | null; changed_at: string }> };
@@ -245,10 +248,31 @@ function EmployeeOverview({
   gratuityProfile: GratuityProfile;
   form16Documents: Form16Document[];
 }) {
+  const [amountsVisible, setAmountsVisible] = useState(false);
   const [downloading, setDownloading] = useState(false);
   const [downloadError, setDownloadError] = useState("");
 
+  useEffect(() => {
+    let userId: string | null | undefined;
+    const { data: { subscription } } = supabase.auth.onAuthStateChange((event, session) => {
+      const nextUserId = session?.user.id ?? null;
+      if (event === "SIGNED_OUT" || (userId !== undefined && nextUserId !== userId)) {
+        setAmountsVisible(false);
+      }
+      userId = nextUserId;
+    });
+    // Mask before the browser takes a back/forward cache snapshot.
+    const maskBeforeLeaving = () => flushSync(() => setAmountsVisible(false));
+    window.addEventListener("pagehide", maskBeforeLeaving);
+    return () => {
+      subscription.unsubscribe();
+      window.removeEventListener("pagehide", maskBeforeLeaving);
+    };
+  }, []);
+
   const financialYear = currentFinancialYear();
+  const visibilityAction = amountsVisible ? "Hide amounts" : "Show amounts";
+  const VisibilityIcon = amountsVisible ? Eye : EyeOff;
 
   const ytd = entries
     .filter((item) =>
@@ -291,24 +315,36 @@ function EmployeeOverview({
 
   return (
     <div className="space-y-6">
+      <div className="flex items-center gap-2">
+        <h2 className="text-2xl font-bold tracking-tight text-slate-950">My Payroll</h2>
+        <button
+          type="button"
+          aria-label={visibilityAction}
+          title={visibilityAction}
+          onClick={() => setAmountsVisible((visible) => !visible)}
+          className="inline-flex size-11 items-center justify-start rounded-md text-[var(--kairo-primary)] opacity-75 hover:opacity-100 focus-visible:opacity-100 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--kairo-primary)]"
+        >
+          <VisibilityIcon size={20} aria-hidden="true" />
+        </button>
+      </div>
       <div className="grid gap-4 md:grid-cols-3">
         <Metric
           label={`${financialYear.label} Earnings`}
-          value={money(ytd.earnings)}
+          value={<PrivatePayrollAmount value={ytd.earnings} visible={amountsVisible} />}
           colour="text-emerald-700"
           tone="emerald"
         />
 
         <Metric
           label={`${financialYear.label} Deductions`}
-          value={money(ytd.deductions)}
+          value={<PrivatePayrollAmount value={ytd.deductions} visible={amountsVisible} />}
           colour="text-rose-700"
           tone="rose"
         />
 
         <Metric
           label={`${financialYear.label} Net Pay`}
-          value={money(ytd.net)}
+          value={<PrivatePayrollAmount value={ytd.net} visible={amountsVisible} />}
           colour="text-[var(--kairo-primary)]"
           tone="blue"
         />
@@ -330,7 +366,7 @@ function EmployeeOverview({
               <p className="mt-2 text-sm text-slate-500">
                 Net salary{" "}
                 <strong className="text-[var(--kairo-primary)]">
-                  {money(entry.net_salary)}
+                  <PrivatePayrollAmount value={entry.net_salary} visible={amountsVisible} />
                 </strong>
               </p>
             </div>
@@ -360,7 +396,7 @@ function EmployeeOverview({
         ) : null}
       </Card>
 
-      <GratuityCard profile={gratuityProfile} />
+      <GratuityCard profile={gratuityProfile} amountsVisible={amountsVisible} />
 
       <Form16Card documents={form16Documents} entries={entries} />
     </div>
@@ -441,7 +477,20 @@ function tenureLabel(years: number, months: number) {
   return parts.join(" ");
 }
 
-function GratuityCard({ profile }: { profile: GratuityProfile }) {
+function PrivatePayrollAmount({ value, visible }: { value: number; visible: boolean }) {
+  return (
+    <span className="inline-block min-w-[12ch] whitespace-nowrap tabular-nums">
+      {visible ? money(value) : (
+        <>
+          <span aria-hidden="true">₹ ••••••</span>
+          <span className="sr-only">Amount hidden</span>
+        </>
+      )}
+    </span>
+  );
+}
+
+function GratuityCard({ profile, amountsVisible }: { profile: GratuityProfile; amountsVisible: boolean }) {
   const estimate = calculateGratuityEstimate(profile);
   const eligibilityProgress = Math.min(100, Math.round((estimate.completedMonths / REGULAR_GRATUITY_ELIGIBILITY_MONTHS) * 100));
 
@@ -462,7 +511,7 @@ function GratuityCard({ profile }: { profile: GratuityProfile }) {
               {estimate.eligible ? "Regular-service eligibility met" : "Regular-service eligibility pending"}
             </p>
             <p className="mt-2 text-3xl font-bold tabular-nums text-[var(--kairo-primary)]">
-              {money(estimate.eligible ? estimate.payableEstimate : estimate.accruedEstimate)}
+              <PrivatePayrollAmount value={estimate.eligible ? estimate.payableEstimate : estimate.accruedEstimate} visible={amountsVisible} />
             </p>
             <p className="mt-1 text-xs text-slate-500">
               {estimate.eligible ? "Estimated payable if employment ended today" : "Indicative accrued amount; not currently payable"}
@@ -484,8 +533,8 @@ function GratuityCard({ profile }: { profile: GratuityProfile }) {
           <div className="mt-7 grid gap-3 sm:grid-cols-2 xl:grid-cols-4">
             <GratuityDetail label="Completed tenure" value={tenureLabel(estimate.completedYears, estimate.remainingMonths)} labelClassName="text-[var(--kairo-primary)]" />
             <GratuityDetail label="Counted service" value={`${estimate.countedServiceYears} ${estimate.countedServiceYears === 1 ? "year" : "years"}`} labelClassName="text-[var(--kairo-primary)]" />
-            <GratuityDetail label="Basic Salary" value={money(estimate.wageBasis)} labelClassName="text-[var(--kairo-primary)]" />
-            <GratuityDetail label="Statutory ceiling" value={money(GRATUITY_CEILING)} labelClassName="text-[var(--kairo-primary)]" />
+            <GratuityDetail label="Basic Salary" value={<PrivatePayrollAmount value={estimate.wageBasis} visible={amountsVisible} />} labelClassName="text-[var(--kairo-primary)]" />
+            <GratuityDetail label="Statutory ceiling" value={<PrivatePayrollAmount value={GRATUITY_CEILING} visible={amountsVisible} />} labelClassName="text-[var(--kairo-primary)]" />
           </div>
 
           {!estimate.eligible ? (
@@ -501,7 +550,7 @@ function GratuityCard({ profile }: { profile: GratuityProfile }) {
           ) : null}
 
           <div className="mt-6 border-t border-indigo-100 pt-5 text-xs leading-5 text-slate-500">
-            <p className="font-semibold text-slate-700">Estimate: (basic salary × 15 ÷ 26) × counted service years{estimate.capped ? ", limited to the statutory ceiling" : ""}.</p>
+            <p className="font-semibold text-slate-700">Estimate: (basic salary × 15 ÷ 26) × counted service years{amountsVisible && estimate.capped ? ", limited to the statutory ceiling" : ""}.</p>
             <p className="mt-1">For completed service beyond a full year, only a part exceeding six months is counted as another year. This is an informational estimate—not a guaranteed settlement. Actual gratuity depends on applicable wage components, continuous service, employment classification, the reason and date of separation, and the law and ceiling in force at settlement. Special rules may apply to fixed-term employment, death, or disablement.</p>
           </div>
         </>
@@ -510,7 +559,7 @@ function GratuityCard({ profile }: { profile: GratuityProfile }) {
   );
 }
 
-function GratuityDetail({ label, value, labelClassName = "text-slate-400" }: { label: string; value: string; labelClassName?: string }) {
+function GratuityDetail({ label, value, labelClassName = "text-slate-400" }: { label: string; value: React.ReactNode; labelClassName?: string }) {
   return (
     <div className="rounded-2xl border border-white bg-white/85 px-4 py-4 shadow-sm">
       <p className={`text-[10px] font-bold uppercase tracking-[.14em] ${labelClassName}`}>{label}</p>
@@ -519,7 +568,7 @@ function GratuityDetail({ label, value, labelClassName = "text-slate-400" }: { l
   );
 }
 
-function Metric({ label,value,colour,tone }: { label:string;value:string;colour:string;tone:"blue"|"emerald"|"rose" }) {
+function Metric({ label,value,colour,tone }: { label:string;value:React.ReactNode;colour:string;tone:"blue"|"emerald"|"rose" }) {
   const styles = {
     blue: { surface: "from-white via-white to-blue-50/80", accent: "from-[var(--kairo-primary)] to-cyan-400" },
     emerald: { surface: "from-white via-white to-emerald-50/80", accent: "from-emerald-600 to-teal-300" },

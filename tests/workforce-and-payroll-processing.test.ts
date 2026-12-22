@@ -86,6 +86,20 @@ describe("Workforce terminology", () => {
 });
 
 describe("My Payroll presentation", () => {
+  it("uses one default-hidden amount toggle for every monetary field in My Payroll", () => {
+    const payroll = source("src/components/payroll/PayrollWorkspace.tsx");
+    const overview = payroll.slice(payroll.indexOf("function EmployeeOverview"), payroll.indexOf("function PayrollHistory"));
+    expect(overview).toContain("setAmountsVisible] = useState(false)");
+    expect(overview).toContain("amountsVisible ? Eye : EyeOff");
+    expect(overview).toContain('window.addEventListener("pagehide"');
+    expect(overview).toContain('event === "SIGNED_OUT"');
+    expect(overview).toContain('aria-hidden="true">₹ ••••••</span>');
+    expect(overview).toContain('className="sr-only">Amount hidden</span>');
+    expect(overview.match(/\bmoney\(/g)).toHaveLength(1);
+    expect(overview.match(/<PrivatePayrollAmount /g)).toHaveLength(7);
+    expect(payroll.slice(payroll.indexOf("function PayrollHistory"))).not.toContain("<PrivatePayrollAmount");
+  });
+
   it("uses the premium account and invoice card language", () => {
     const payroll = source("src/components/payroll/PayrollWorkspace.tsx");
     expect(payroll).toContain('tone="emerald"');
